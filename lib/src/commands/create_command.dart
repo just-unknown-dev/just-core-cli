@@ -3,19 +3,25 @@ library;
 
 import 'dart:io';
 
+import 'package:meta/meta.dart';
+
 import '../cli/command.dart';
-import '../cli/failures.dart';
-import '../cli/plugin_command.dart';
-import '../cli/plugins.dart';
-import '../create/dev_links.dart';
-import '../create/package_set.dart';
-import '../create/template_renderer.dart';
-import '../json/names.dart';
+import '../cli/plugins/plugin.dart';
+import '../cli/plugins/plugin_finder.dart';
+import '../cli/plugins/trust_prompt.dart';
+import '../foundation/package_names.dart';
+import '../manifests/package_set.dart';
+import '../manifests/plugin_manifest.dart';
+import '../manifests/project_file.dart';
+import '../manifests/pubspec_constraints.dart';
+import '../project/dev_links.dart';
+import '../project/file_writes.dart';
 import '../project/just_project.dart';
-import '../project/project_file.dart';
-import '../project/pub_runner.dart';
-import '../project/pubspec_constraints.dart';
-import 'hooks.dart';
+import '../project/pub/flutter_sdk.dart';
+import '../reporting/command_failures.dart';
+import '../scaffold/git_ignores.dart';
+import '../scaffold/project_names.dart';
+import 'hook_run.dart';
 
 /// `just create <folder> [--kind <kind>]`: `flutter create`, then `just.json`
 /// and the tools — just_core_cli and the kind's plugin — as plain dev
@@ -33,6 +39,7 @@ import 'hooks.dart';
 /// argument (so a value that starts with `-` stays a value), and `--yes`,
 /// `--json` and `--verbose` only when the run had them. The versions of its own packages are the
 /// plugin's to choose; `just.json`'s `set` is the tool set's id.
+@internal
 final class CreateCommand extends JustCommand {
   /// The command and its options.
   CreateCommand() {
@@ -107,10 +114,8 @@ final class CreateCommand extends JustCommand {
   @override
   Future<int> run() async {
     final arg = singleArgument('the folder to create');
-    final target = Directory(
-      File(arg).isAbsolute ? arg : '${context.workingDirectory}/$arg',
-    ).absolute;
-    final dir = normalPath(target.path);
+    final dir = context.resolve(arg);
+    final target = Directory(dir);
     final names = ProjectNames(
       dir.split('/').last,
       title: argResults!.option('title'),
@@ -143,16 +148,7 @@ final class CreateCommand extends JustCommand {
     ];
 
     final locals = argResults!.multiOption('local');
-    final localDirs = [
-      for (final local in locals)
-        normalPath(
-          Directory(
-            File(local).isAbsolute
-                ? local
-                : '${context.workingDirectory}/$local',
-          ).absolute.path,
-        ),
-    ];
+    final localDirs = [for (final local in locals) context.resolve(local)];
     final List<Checkout> checkouts;
     try {
       checkouts = DevLinks.scanAll([for (final d in localDirs) Directory(d)]);

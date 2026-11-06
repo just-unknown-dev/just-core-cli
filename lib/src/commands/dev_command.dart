@@ -3,17 +3,23 @@ library;
 
 import 'dart:io';
 
+import 'package:meta/meta.dart';
+
 import '../cli/command.dart';
 import '../cli/context.dart';
-import '../cli/failures.dart';
-import '../create/dev_links.dart';
+import '../foundation/paths.dart';
+import '../project/changes/project_lock.dart';
+import '../project/changes/project_transaction.dart';
+import '../project/dev_links.dart';
 import '../project/just_project.dart';
-import '../project/overrides_target.dart';
-import '../project/pub_runner.dart';
-import '../project/transaction.dart';
-import 'hooks.dart';
+import '../project/pub/flutter_sdk.dart';
+import '../project/pub/overrides_target.dart';
+import '../project/pub/resolution_files.dart';
+import '../reporting/command_failures.dart';
+import 'hook_run.dart';
 
 /// `just dev link|unlink`.
+@internal
 final class DevCommand extends JustCommand {
   /// The command and its subcommands.
   DevCommand() {
@@ -34,6 +40,7 @@ final class DevCommand extends JustCommand {
 /// each folder (say a workspace's `packages/` and `plugins/`) in
 /// `pubspec_overrides.yaml`, fetched all or nothing — then each
 /// plugin's `link` hook, with `<name>=<path>` for every checkout.
+@internal
 final class DevLinkCommand extends JustCommand {
   @override
   String get name => 'link';
@@ -55,10 +62,7 @@ final class DevLinkCommand extends JustCommand {
     if (args.isEmpty) {
       throw UsageFailure('Name the folders holding the checkouts.');
     }
-    final folders = [
-      for (final arg in args)
-        File(arg).isAbsolute ? arg : '${context.workingDirectory}/$arg',
-    ];
+    final folders = [for (final arg in args) context.resolve(arg)];
     final List<Checkout> checkouts;
     try {
       checkouts = DevLinks.scanAll([for (final f in folders) Directory(f)]);
@@ -114,6 +118,7 @@ final class DevLinkCommand extends JustCommand {
 /// `just dev unlink`: the links `just dev link` made, removed. Each
 /// plugin's `link` hook is asked first, with `--unlink --check` (one that
 /// says no keeps the links), and told after, with `--unlink`.
+@internal
 final class DevUnlinkCommand extends JustCommand {
   @override
   String get name => 'unlink';
@@ -134,7 +139,7 @@ final class DevUnlinkCommand extends JustCommand {
     }
     final pairs = [
       for (final e in before.entries)
-        '${e.key}=${File(e.value).isAbsolute ? e.value : project.path(e.value)}',
+        '${e.key}=${resolvePath(project.root, e.value, windows: Platform.isWindows)}',
     ];
     final hooks = trustedHooks(this, project, 'link');
     final result = <String, Object?>{'unlinked': before.keys.toList()};
@@ -192,6 +197,7 @@ final class DevUnlinkCommand extends JustCommand {
 
 /// Writes [overrides] as [project]'s `pubspec_overrides.yaml` and runs
 /// `pub get`, all or nothing: if pub get fails, the file is put back.
+@internal
 Future<void> writeAndGet(
   JustContext context,
   JustProject project,
@@ -202,12 +208,7 @@ Future<void> writeAndGet(
   try {
     ProjectTransaction.recover(project);
     final txn = ProjectTransaction.begin(project, trash: 'dev')
-      ..backUp([
-        JustProject.overrides,
-        'pubspec.lock',
-        '.dart_tool/package_config.json',
-        '.dart_tool/package_graph.json',
-      ]);
+      ..backUp([JustProject.overrides, ...ResolutionFiles.of(project)]);
     try {
       txn.write(JustProject.overrides, overrides);
       final sdk = await SdkLocator.find(

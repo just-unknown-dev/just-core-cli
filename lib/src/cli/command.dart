@@ -5,8 +5,8 @@ import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 
 import '../project/just_project.dart';
+import '../reporting/command_failures.dart';
 import 'context.dart';
-import 'failures.dart';
 import 'output.dart';
 import 'runner.dart';
 

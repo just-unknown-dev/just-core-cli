@@ -4,8 +4,8 @@ library;
 import 'dart:io';
 import 'dart:typed_data';
 
-import '../crypto/sha256.dart';
-import '../project/just_project.dart';
+import '../foundation/sha256.dart';
+import '../project/file_writes.dart';
 
 /// A download whose bytes are not what was pinned.
 final class DownloadException implements Exception {
@@ -20,8 +20,9 @@ final class DownloadException implements Exception {
 }
 
 /// Files named by the SHA-256 of their bytes, in one folder: archives,
-/// catalog pieces. Every read checks the bytes again, so a damaged or
-/// replaced copy is never used — it is deleted, and reads as missing.
+/// catalog pieces, anything pinned. Every read checks the bytes again, so a
+/// damaged or replaced copy is never used — it is deleted, and reads as
+/// missing.
 final class HashedFiles {
   /// The files in [dir], each named `<sha256>.<ext>`.
   HashedFiles(String dir, {this.ext = 'bin'})
@@ -113,14 +114,18 @@ final class HashedFiles {
   }
 }
 
-/// The per-user cache shared by every project on this machine: archives
+/// A per-user cache shared by every project on this machine: archives
 /// stored under their SHA-256, so a version downloaded once installs
-/// anywhere without the network, and thumbnails.
+/// anywhere without the network. What else a tool keeps in [dir] is its
+/// own; [sizeInBytes] and [clear] count it too.
 final class DownloadCache {
   /// A cache in [dir].
   DownloadCache(String dir)
     : dir = dir.replaceAll(r'\', '/'),
-      archives = HashedFiles('${dir.replaceAll(r'\', '/')}/archives', ext: 'zip');
+      archives = HashedFiles(
+        '${dir.replaceAll(r'\', '/')}/archives',
+        ext: 'zip',
+      );
 
   /// The cache folder.
   final String dir;
@@ -143,17 +148,6 @@ final class DownloadCache {
   /// digits.
   void putArchive(String sha256, List<int> bytes) =>
       archives.write(sha256, bytes);
-
-  /// Where the picture at [uri] is cached.
-  File thumbnailFile(Uri uri) {
-    final name = uri.pathSegments.isEmpty ? '' : uri.pathSegments.last;
-    final dot = name.lastIndexOf('.');
-    final ext = dot < 0 ? 'img' : name.substring(dot + 1).toLowerCase();
-    final safeExt = RegExp(r'^[a-z0-9]{1,5}$').hasMatch(ext) ? ext : 'img';
-    return File(
-      '$dir/thumbnails/${Sha256.hexOf('$uri'.codeUnits).substring(0, 32)}.$safeExt',
-    );
-  }
 
   /// The cache's size on disk, in bytes.
   int get sizeInBytes {
@@ -184,13 +178,13 @@ void checkPinned(
 }) {
   if (bytes.length != size) {
     throw DownloadException(
-      '$what downloaded as ${bytes.length} bytes, but the catalog says '
+      '$what downloaded as ${bytes.length} bytes, but it was pinned at '
       '$size. The download was refused.',
     );
   }
   if (Sha256.hexOf(bytes) != sha256) {
     throw DownloadException(
-      '$what does not match its catalog fingerprint (SHA-256). It may have '
+      '$what does not match its pinned fingerprint (SHA-256). It may have '
       'been changed after it was published, so it was refused.',
     );
   }

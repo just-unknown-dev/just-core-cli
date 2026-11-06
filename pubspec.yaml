@@ -1,6 +1,6 @@
 name: just_core_cli
 description: "The core of `just` (also `ju`), the Just ecosystem's command-line tool: projects, plugins and hooks, version sets, safe pubspec edits, transactions and downloads."
-version: 0.1.2
+version: 0.2.0
 homepage: https://github.com/just-unknown-dev/just-core-cli
 repository: https://github.com/just-unknown-dev/just-core-cli
 issue_tracker: https://github.com/just-unknown-dev/just-core-cli/issues
@@ -17,6 +17,7 @@ environment:
 dependencies:
   args: ^2.7.0
   just_deflate: ^0.1.0
+  meta: ^1.9.0
 
 dev_dependencies:
   lints: ^6.0.0

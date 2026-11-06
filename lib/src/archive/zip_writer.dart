@@ -7,7 +7,7 @@ import 'dart:typed_data';
 import 'package:just_deflate/just_deflate.dart';
 
 import 'safe_paths.dart';
-import 'zip_reader.dart' show ZipFormatException;
+import 'zip_reader.dart';
 
 /// Builds a ZIP archive whose bytes depend only on its files' paths and
 /// contents.

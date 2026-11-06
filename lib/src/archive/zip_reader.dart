@@ -341,7 +341,11 @@ final class ZipDirectory {
   ({int start, int end}) spanOf(ZipEntry entry) {
     final start = entry._localOffset;
     final end =
-        start + 30 + entry._nameBytes.length + _extraRoom + entry.compressedSize;
+        start +
+        30 +
+        entry._nameBytes.length +
+        _extraRoom +
+        entry.compressedSize;
     return (start: start, end: end < _cdOffset ? end : _cdOffset);
   }
 
@@ -514,10 +518,7 @@ List<ZipEntry> _readDirectory(
     if (mode != null && mode != 0) {
       final type = mode & 0xF000;
       if (type == 0xA000) {
-        throw ZipFormatException(
-          'Symbolic links are not allowed.',
-          path: path,
-        );
+        throw ZipFormatException('Symbolic links are not allowed.', path: path);
       }
       if (type != 0 && type != 0x8000 && type != 0x4000) {
         throw ZipFormatException('Special files are not allowed.', path: path);

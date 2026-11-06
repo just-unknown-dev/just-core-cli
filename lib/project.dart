@@ -10,8 +10,10 @@
 ///   other line, comment and line ending as it was.
 /// - [OverridesTarget]: which file pub reads `dependency_overrides` from.
 /// - [ProjectLock] and [ProjectTransaction]: one change at a time, journalled
-///   so a failure or a crash is undone.
-/// - [SdkLocator], [PubRunner]: the Flutter SDK, and `pub get`.
+///   so a failure or a crash is undone — in [JustProject.changesDir], which
+///   `flutter clean` leaves alone.
+/// - [SdkLocator], [PubRunner]: the Flutter SDK, and `pub get`;
+///   [ResolutionFiles]: what `pub get` writes, for a change to back up.
 /// - [PackageConfig], [PackageGraph]: what pub resolved.
 /// - [PackageSet] and [SetPackage]: package versions that work together;
 ///   [ToolSet]: the tools `just` keeps a project on, and the kinds of
@@ -19,23 +21,11 @@
 /// - [ProjectNames], [TemplateRenderer] and [GitIgnores]: a new project's
 ///   names, its template filled in, and its `.gitignore`.
 /// - [Version], [VersionConstraint], [JsonFields], [PackageNames],
-///   [Sha256], [FileHashes], [UserPaths].
+///   [PubspecFields], [Sha256], [UserPaths], and paths: [normalPath],
+///   [resolveDots], [resolvePath], [samePath].
 library;
 
-export 'src/create/dev_links.dart';
-export 'src/create/package_set.dart';
-export 'src/create/template_renderer.dart';
-export 'src/crypto/sha256.dart';
-export 'src/json/json.dart';
-export 'src/json/names.dart';
-export 'src/json/semver.dart';
-export 'src/project/just_project.dart' hide samePath;
-export 'src/project/overrides_target.dart';
-export 'src/project/package_info.dart';
-export 'src/project/project_file.dart';
-export 'src/project/project_paths.dart';
-export 'src/project/pub_runner.dart';
-export 'src/project/pubspec_constraints.dart';
-export 'src/project/pubspec_editor.dart';
-export 'src/project/transaction.dart' hide timeStamp;
-export 'src/project/user_paths.dart';
+export 'src/foundation/foundation.dart';
+export 'src/manifests/manifests.dart';
+export 'src/project/project.dart';
+export 'src/scaffold/scaffold.dart';

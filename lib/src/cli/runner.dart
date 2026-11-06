@@ -6,12 +6,12 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 
-import '../json/json.dart';
-import '../project/pubspec_editor.dart';
-import '../project/transaction.dart';
+import '../foundation/json_fields.dart';
+import '../manifests/pubspec_editor.dart';
+import '../project/changes/project_lock.dart';
+import '../reporting/command_failures.dart';
 import 'command.dart';
 import 'context.dart';
-import 'failures.dart';
 import 'output.dart';
 
 /// Runs `just` commands — the tool's own, or a plugin's.

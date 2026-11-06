@@ -6,8 +6,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import '../project/windows_batch.dart';
-import 'failures.dart';
+import '../project/windows/windows_batch.dart';
+import '../reporting/command_failures.dart';
 
 /// Runs a program with this process's stdin, stdout and stderr, and returns
 /// its exit code. Tests replace it to see what would run.

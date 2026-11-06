@@ -1,3 +1,51 @@
+## 0.2.0
+
+The library is laid out by feature, and the trust rule reaches the two places it didn't: the `just` a project pins, and a folder that came with a project.
+
+### Breaking
+
+- **The pinned `just` is trusted like a plugin.** A global `just` hands a run to the just_core_cli a project pins only when it comes from pub.dev, github.com/just-unknown-dev or a local checkout of yours (`PluginTrust.isOfficialSource`), or when you allowed `just_core_cli` (asked once in a terminal and kept in the project's `just.json`, or listed in your `plugins.json`). Otherwise your `just` runs the command and says how to allow the hand-over; `--yes` never allows it. Before, any resolved just_core_cli — a folder of a cloned repository, someone else's git repository — got the run without a word.
+- **A path package is the ecosystem's only when it is a local checkout.** `PluginSource.isEcosystem` is true for a path only when `PluginSource.isCheckout` is: a git repository of its own (a `.git` folder; a submodule's `.git` file came with the project), or a folder outside the repository the project is in (`PluginTrust.isCheckout`). The project itself, a pub workspace member and any other folder that came with the project are asked about whatever their name; an item the Asset Store installed counts as its lockfile says. The ecosystem's own workspace, whose `packages/` and `plugins/` are repositories of their own, runs as before.
+- **`PluginSource.kind` is a `PluginSourceKind`** (`path`, `git`, `hosted`, `sdk`, `store`, `unknown`), no longer a string; `PluginSource` takes `isCheckout`.
+- **Changes in progress moved out of `.dart_tool/`.** Journals, backups, staging and the project lock are in `.just_changes/` (`ProjectPaths.changesDir`, `JustProject.changesDir`), which holds a `.gitignore` of its own: `ProjectTransaction.journals` is `.just_changes/txn`, `ProjectTransaction.staging` is `.just_changes/staging`, `ProjectLock.path` is `.just_changes/lock`. `ProjectPaths.workDir` (`.dart_tool/just_core_cli`) stays, for what may be lost, such as the editor's heartbeat.
+- **The tool set is `2026.11`:** just_core_cli `^0.2.0` and just_game_engine_cli `^0.2.0`. `2026.10` stays in `ToolSet.known`, so `just upgrade` moves a project on from it.
+- **Removed:** `FileHashes` (the Asset Store's install hashes; it moves to just_asset_store unchanged, with `just_store.lock.json`'s hashes) and `DownloadCache.thumbnailFile` (the store's thumbnails). The public libraries no longer `show`/`hide` names: they export whole feature barrels, and what isn't public is `@internal`.
+- **`checkPinned`'s messages** say "pinned", not "the catalog says": the core names no catalog.
+
+### Added
+
+- `HttpFetcher.get(allowRedirect:)` and `getCached(allowRedirect:)`, a `RedirectCheck`: asked about every address a server redirects to, after the https rule and before anything is sent there; one it refuses fails the fetch. For a caller with rules of its own about where a download may go — the Asset Store keeps a web catalog away from the user's network with it.
+- `ResolutionFiles`: the files `pub get` writes in a project (pub's, Flutter's plugin lists, each platform's plugin registrant).
+- `PluginFinder.sourceOf` and `PluginFinder.storeOfficial`; `PluginTrust.isCheckout` and `isOfficialSource`; `PluginSourceKind`.
+- `PubspecFields` (a pubspec's `name:` and `version:`); `ResolvedPackage.declaredVersion`.
+- Paths as text on every platform: `normalPath` (in the primary library too now), `resolveDots`, `pathRoot` and `resolvePath`; `JustContext.resolve`. `samePath` is exported from `project.dart`.
+- `OverridesTarget.ignoredBy`: a `.gitignore` read as git reads it.
+- `PluginTrust.onPubDev` lists just_core_cli itself.
+- `test/library_layout_test.dart` guards the layout: barrels, `@internal`, the layer order, no loops, and the web-safe folders free of `dart:io`.
+
+### Changed
+
+- **The layout.** `lib/src/` is in feature folders, each with one barrel, in layers: `foundation`; `archive`, `manifests`, `reporting`; `scaffold`; and, with `dart:io`, `project` (`pub/`, `changes/`, `windows/`), `fetch`, `cli` (`plugins/`), `commands`. The five web-safe folders never import the others. `lib/just_core_cli.dart` exports the web-safe barrels everywhere and `cli/` and `commands/` off the web; `project.dart` exports `foundation`, `manifests`, `scaffold` and `project`; `fetch.dart` exports `foundation`, `archive` and `fetch` — so each also exports a few names it didn't (`CancelToken` in `project.dart`, say). No public name was renamed by the move. `lib/src/native.dart` is gone.
+- `transaction.dart` is `project/changes/project_lock.dart` and `project_transaction.dart`; `package_info.dart` is `project/pub/package_config.dart` and `package_graph.dart`; `pub_runner.dart` is `project/pub/flutter_sdk.dart` and `pub_runner.dart`.
+- `ProjectPin.declares` reads `dependencies` and `dev_dependencies` as pub does (a block or a one-line entry), not any indented `just_core_cli:` line.
+- `just doctor` reads constraints as `PubspecEditor` does (any indent, quotes, a comment after them), and the `PATH` as `SdkLocator` does (quoted entries).
+- The tests mirror `lib/src/`.
+
+### Fixed
+
+- **`just upgrade`'s rollback after a `pub get`** put back the lock and the package config but left Flutter's `.flutter-plugins-dependencies` and the platforms' plugin registrants listing the new packages' native plugins. It now backs those up too (`ResolutionFiles`), as `just dev link` does, and after the rollback fetches the old packages again from the cache (`pub get --offline`, the run the docs promised), warning when that fails — which also brings a pub workspace's root back in step.
+- **`flutter clean` after a crash lost the change's journal** and the only copies of what it had replaced or moved aside. They are in `.just_changes/` now; `ProjectTransaction.recover` moves the journals just_core_cli 0.1 left in `.dart_tool/just_core_cli/txn` there first (one naming a folder aside by its absolute path is recovered where it is), and a live 0.1 lock in `.dart_tool/just_core_cli/lock` still keeps a change out.
+- **A fresh clone's hand-over** ran `pub get` before every command, `just help` included, and ignored its exit code. Help no longer fetches anything, and a failed `pub get` is said, with your `just` running the command.
+- **`just doctor` warned about a `.gitignore` git honours** (`/pubspec_overrides.yaml`, `*_overrides.yaml`, a parent folder's): it asks git, and reads the file as git does where git can't tell.
+- **Root- and drive-relative paths on Windows** (`\games\x`, `C:games`) were joined onto the working folder in `--project`, `just create <folder>`, `--local` and `just dev link`; they are read as Windows reads them (`resolvePath`).
+- **`just doctor` missed** a constraint written with a comment after it, quoted, or at another indent, and a `just` in a quoted `PATH` entry.
+- **`SafePaths` let `COM0` and `LPT0` through** (and lowercase device names). One list, `PackageNames.isWindowsDevice`, now serves package ids and archive paths: `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9` and the superscript `COM¹`–`LPT³`, in any case.
+- **`DevLinks.scanAll`** took one folder named two ways (`../packages` and `D:\dev\packages`) for a clash: paths are resolved and compared as the system does. A checkout's quoted `name:` is read too.
+- `PluginTrust.official` no longer lists just_material_editor: the package is retired (it was an empty placeholder; materials are just_game_engine_editor's own), and a package published under its name now is asked about like any other.
+- The case-sensitive-folder test no longer passes without testing anything where `fsutil` can't set the flag (it exits 0 there): the folder itself is asked.
+- Four files `dart format` would change (CI's format step) are formatted.
+
+
 ## 0.1.2
 
 - **Parts of a file.** `HttpFetcher.get(range: ByteRange(start, end))` (or `ByteRange.suffix(n)`) asks for part of a file and accepts only a 206 holding exactly that part, as its `Content-Range` says (`FetchResponse.range`); a server that sends the whole file instead is refused before its body is read.

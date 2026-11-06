@@ -1,6 +1,8 @@
 /// The rules a path from an archive must pass before anything is written.
 library;
 
+import '../foundation/package_names.dart';
+
 /// A path in an archive or a package that is not safe to write.
 final class UnsafePathException implements Exception {
   /// [path] broke a rule, explained by [reason].
@@ -122,20 +124,14 @@ abstract final class SafePaths {
         '"$part" ends in a dot or a space, which Windows drops.',
       );
     }
-    final stem = part.split('.').first.toUpperCase().trimRight();
-    if (_reserved.contains(stem)) {
+    final stem = part.split('.').first.trimRight();
+    if (PackageNames.isWindowsDevice(stem)) {
       throw UnsafePathException(
         path,
         '"$part" is a name Windows reserves for a device.',
       );
     }
   }
-
-  static final Set<String> _reserved = {
-    'CON', 'PRN', 'AUX', 'NUL', //
-    for (var i = 1; i <= 9; i++) ...['COM$i', 'LPT$i'],
-    'COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³',
-  };
 
   /// Lower-case Latin-1 Supplement and Latin Extended-A letters that
   /// decompose (NFD) into a base letter and a combining mark, by that base

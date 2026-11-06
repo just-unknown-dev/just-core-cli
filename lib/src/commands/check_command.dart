@@ -1,10 +1,12 @@
 /// `just check`: every installed plugin's own checks.
 library;
 
+import 'package:meta/meta.dart';
+
 import '../cli/command.dart';
-import '../cli/failures.dart';
-import '../project/package_info.dart';
-import 'hooks.dart';
+import '../project/pub/package_config.dart';
+import '../reporting/command_failures.dart';
+import 'hook_run.dart';
 
 /// `just check`: runs the `check` hook of each plugin in the project that
 /// may run ([trustedHooks]), and fails when one does.
@@ -13,6 +15,7 @@ import 'hooks.dart';
 /// fetched, or where no plugin's check ran, fails too, so a CI gate can't
 /// pass vacuously. With `--json`, each plugin's own document is in the
 /// result, under its package name.
+@internal
 final class CheckCommand extends JustCommand {
   @override
   String get name => 'check';

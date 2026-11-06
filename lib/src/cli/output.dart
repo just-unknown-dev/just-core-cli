@@ -3,13 +3,13 @@ library;
 
 import 'dart:convert';
 
+import '../reporting/finding.dart';
 import 'context.dart';
-import 'findings.dart';
 
 /// What a command prints.
 ///
 /// In text mode, [line]s go to the context's `out` as they come, and
-/// [info], [warn] and [error] to `err`. With `--json`, nothing reaches `out`
+/// [info] and [warn] to `err`. With `--json`, nothing reaches `out`
 /// until the command ends; then the runner prints one document:
 ///
 /// ```json

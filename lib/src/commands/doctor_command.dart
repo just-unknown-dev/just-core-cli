@@ -3,23 +3,32 @@ library;
 
 import 'dart:io';
 
+import 'package:meta/meta.dart';
+
 import '../cli/command.dart';
-import '../cli/findings.dart';
-import '../cli/pinning.dart';
-import '../cli/plugin_command.dart';
-import '../cli/plugin_manifest.dart';
-import '../create/package_set.dart';
-import '../create/template_renderer.dart';
-import '../json/json.dart';
-import '../json/semver.dart';
+import '../cli/plugins/plugin_command.dart';
+import '../cli/plugins/plugin_discovery.dart';
+import '../cli/project_pin.dart';
+import '../foundation/core_cli_version.dart';
+import '../foundation/json_fields.dart';
+import '../foundation/paths.dart';
+import '../foundation/version.dart';
+import '../manifests/package_set.dart';
+import '../manifests/plugin_manifest.dart';
+import '../manifests/pubspec_editor.dart';
 import '../project/just_project.dart';
-import '../project/package_info.dart';
-import '../project/pub_runner.dart';
-import 'hooks.dart';
+import '../project/path_entries.dart';
+import '../project/pub/flutter_sdk.dart';
+import '../project/pub/overrides_target.dart';
+import '../project/pub/package_config.dart';
+import '../reporting/finding.dart';
+import '../scaffold/git_ignores.dart';
+import 'hook_run.dart';
 
 /// `just doctor`: the tool, the SDKs and the project's package versions,
 /// then each installed plugin's own checks (its `doctor` hook), for those
 /// that may run ([trustedHooks]).
+@internal
 final class DoctorCommand extends JustCommand {
   @override
   String get name => 'doctor';
@@ -93,14 +102,10 @@ final class DoctorCommand extends JustCommand {
 
   /// Which `just` the PATH finds.
   List<Finding> _path() {
-    final env = context.environment;
-    final path = env['PATH'] ?? env['Path'] ?? '';
-    final separator = Platform.isWindows ? ';' : ':';
     final names = Platform.isWindows
         ? const ['just.exe', 'just.bat', 'just.cmd']
         : const ['just'];
-    for (final dir in path.split(separator)) {
-      if (dir.isEmpty) continue;
+    for (final dir in pathEntries(context.environment)) {
       for (final n in names) {
         final f = File('$dir/$n');
         if (!f.existsSync()) continue;
@@ -227,13 +232,10 @@ final class DoctorCommand extends JustCommand {
           fix: 'Run `flutter pub get`.',
         ),
       );
-      return [...out, ..._files(project)];
+      return [...out, ...await _files(project)];
     }
     final versions = <String, Version>{
-      for (final p in config.packages.values)
-        p.name: ?Version.tryParse(
-          pubspecVersion('${p.rootPath}/pubspec.yaml') ?? '',
-        ),
+      for (final p in config.packages.values) p.name: ?p.version,
     };
 
     // The tool itself.
@@ -244,7 +246,7 @@ final class DoctorCommand extends JustCommand {
           Severity.warning,
           'The project does not pin just_core_cli.',
           fix:
-              'Add `just_core_cli: ${set['just_core_cli']?.constraint ?? '^0.1.0'}` to '
+              'Add `just_core_cli: ${set['just_core_cli']?.constraint ?? '^$justCoreCliVersion'}` to '
               'dev_dependencies, so everyone runs the same just on it.',
         ),
       );
@@ -288,14 +290,18 @@ final class DoctorCommand extends JustCommand {
         );
       }
     }
-    return [...out, ..._files(project)];
+    return [...out, ...await _files(project)];
   }
 
-  /// The project's files: its links to checkouts ignored by git.
-  List<Finding> _files(JustProject project) {
+  /// The project's files: its links to checkouts ignored by git, as git
+  /// itself says (any pattern, a parent folder's `.gitignore`), or as the
+  /// project's `.gitignore` says where git can't tell.
+  Future<List<Finding>> _files(JustProject project) async {
     final out = <Finding>[];
-    final ignore = project.readText('.gitignore') ?? '';
-    final missing = GitIgnores.missing(ignore, GitIgnores.links);
+    final missing = [
+      for (final f in GitIgnores.links)
+        if (!await OverridesTarget.isGitIgnored(project, f)) f,
+    ];
     if (missing.isNotEmpty) {
       out.add(
         Finding(
@@ -324,35 +330,18 @@ final class DoctorCommand extends JustCommand {
     return (id == null ? null : ToolSet.named(id)) ?? ToolSet.current;
   }
 
-  /// The `just_*` dependencies [pubspec] declares, with their constraints,
-  /// from `dependencies` and `dev_dependencies`.
-  static Map<String, String> _justConstraints(String pubspec) => {
-    for (final s in const ['dependencies', 'dev_dependencies'])
-      for (final e in _section(pubspec, s).entries)
-        if (e.key.startsWith('just_') && e.value.isNotEmpty) e.key: e.value,
-  };
-
-  /// The entries of a top-level [section]: name → its inline constraint
-  /// (empty for a block like `path:` or `sdk:`).
-  static Map<String, String> _section(String pubspec, String section) {
-    final out = <String, String>{};
-    var inside = false;
-    for (final raw in pubspec.split('\n')) {
-      final line = raw.trimRight();
-      if (line.isEmpty || line.trimLeft().startsWith('#')) continue;
-      if (!line.startsWith(' ')) {
-        inside = line.startsWith('$section:');
-        continue;
-      }
-      if (!inside) continue;
-      final m = RegExp(r'^  ([A-Za-z_]\w*)\s*:\s*(.*)$').firstMatch(line);
-      if (m == null) continue;
-      var value = m.group(2)!.trim();
-      if (value.startsWith('"') || value.startsWith("'")) {
-        value = value.substring(1, value.length - 1);
-      }
-      out[m.group(1)!] = value;
-    }
-    return out;
+  /// The `just_*` dependencies [pubspec] declares with a version
+  /// constraint (on one line, or as a `version:`), from `dependencies` and
+  /// `dev_dependencies`: read as [PubspecEditor] reads them — any indent,
+  /// quotes taken off, a trailing comment left out.
+  static Map<String, String> _justConstraints(String pubspec) {
+    final editor = PubspecEditor.parse(pubspec, marker: ManagedBlock.devLinks);
+    return {
+      for (final s in const ['dependencies', 'dev_dependencies'])
+        for (final e in {...editor.unmanaged(s), ...editor.managed(s)}.entries)
+          if (e.key.startsWith('just_'))
+            if (e.value case HostedDependency(:final constraint))
+              e.key: constraint,
+    };
   }
 }

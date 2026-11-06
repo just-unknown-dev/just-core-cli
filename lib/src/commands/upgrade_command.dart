@@ -2,17 +2,22 @@
 /// to what it says.
 library;
 
+import 'package:meta/meta.dart';
+
 import '../cli/command.dart';
-import '../cli/failures.dart';
-import '../cli/pinning.dart';
-import '../cli/plugins.dart';
-import '../create/package_set.dart';
-import '../json/semver.dart';
+import '../cli/plugins/plugin.dart';
+import '../cli/project_pin.dart';
+import '../foundation/version.dart';
+import '../manifests/package_set.dart';
+import '../manifests/plugin_manifest.dart';
+import '../manifests/pubspec_constraints.dart';
+import '../project/changes/project_lock.dart';
+import '../project/changes/project_transaction.dart';
 import '../project/just_project.dart';
-import '../project/pub_runner.dart';
-import '../project/pubspec_constraints.dart';
-import '../project/transaction.dart';
-import 'hooks.dart';
+import '../project/pub/flutter_sdk.dart';
+import '../project/pub/resolution_files.dart';
+import '../reporting/command_failures.dart';
+import 'hook_run.dart';
 
 /// `just upgrade [--to <set>] [-- <migrate arguments>]`: the tools moved to
 /// the tool set this `just` carries (or [--to]'s), each plugin's own
@@ -38,6 +43,7 @@ import 'hooks.dart';
 /// (`just upgrade -- --engine-only`). On a project that is up to date, the
 /// migrations run without `--yes` unless it was given: each asks before it
 /// rewrites anything.
+@internal
 final class UpgradeCommand extends JustCommand {
   /// The command and its options.
   UpgradeCommand() {
@@ -267,18 +273,21 @@ final class UpgradeCommand extends JustCommand {
     final lock = ProjectLock.acquire(project);
     try {
       ProjectTransaction.recover(project);
+      // Everything pub get writes, Flutter's plugin lists and registrants
+      // too: a rollback after a pub get that worked must not leave the
+      // new packages' native plugins behind.
       final txn = ProjectTransaction.begin(project, trash: 'upgrade')
         ..backUp([
           JustProject.pubspec,
-          'pubspec.lock',
-          '.dart_tool/package_config.json',
-          '.dart_tool/package_graph.json',
           JustProject.projectFile,
+          ...ResolutionFiles.of(project),
         ]);
+      var ranPub = false;
       try {
         var fetched = false;
         if (nextPubspec != pubspec) {
           txn.write(JustProject.pubspec, nextPubspec);
+          ranPub = true;
           await _pubGet(project);
           fetched = true;
         }
@@ -303,6 +312,7 @@ final class UpgradeCommand extends JustCommand {
           _printBumps(run);
         }
         if (project.readText(JustProject.pubspec) != before) {
+          ranPub = true;
           await _pubGet(project);
           fetched = true;
         }
@@ -319,6 +329,10 @@ final class UpgradeCommand extends JustCommand {
         return after;
       } on Object {
         txn.rollBack();
+        // The files are back as they were; what pub generated anywhere
+        // else (a workspace's root, a tool's cache) is brought in step by
+        // fetching the old resolution again, from the cache.
+        if (ranPub) await _getOffline(project);
         rethrow;
       }
     } finally {
@@ -327,21 +341,44 @@ final class UpgradeCommand extends JustCommand {
   }
 
   Future<void> _pubGet(JustProject project) async {
-    final sdk = await SdkLocator.find(
-      project.root,
-      environment: context.environment,
-    );
     output.info('Getting packages…');
-    final code = await context.launcher.run(
-      sdk?.flutter ?? 'dart',
-      ['pub', 'get'],
-      workingDirectory: project.root,
-      toStderr: output.json,
-    );
+    final code = await _runPub(project, const ['pub', 'get']);
     if (code != 0) {
       throw CommandFailure(
         'pub get failed (exit code $code), so nothing was changed.',
       );
     }
+  }
+
+  /// `pub get --offline` after a rollback: a warning, never a failure of
+  /// its own, when it can't run.
+  Future<void> _getOffline(JustProject project) async {
+    output.info('Getting the packages as they were, from the cache…');
+    try {
+      final code = await _runPub(project, const ['pub', 'get', '--offline']);
+      if (code == 0) return;
+      output.warn(
+        'The packages could not be fetched again from the cache (exit code '
+        '$code). Run `flutter pub get` before the next build.',
+      );
+    } on Object catch (e) {
+      output.warn(
+        'The packages could not be fetched again from the cache ($e). Run '
+        '`flutter pub get` before the next build.',
+      );
+    }
+  }
+
+  Future<int> _runPub(JustProject project, List<String> args) async {
+    final sdk = await SdkLocator.find(
+      project.root,
+      environment: context.environment,
+    );
+    return context.launcher.run(
+      sdk?.flutter ?? 'dart',
+      args,
+      workingDirectory: project.root,
+      toStderr: output.json,
+    );
   }
 }

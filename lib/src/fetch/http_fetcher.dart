@@ -6,9 +6,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import '../crypto/sha256.dart';
-import '../project/just_project.dart' show writeTextAtomic;
-import 'cancel.dart';
+import '../foundation/cancel_token.dart';
+import '../foundation/sha256.dart';
+import '../project/file_writes.dart';
+import 'byte_range.dart';
 
 /// Something that could not be fetched: the server refused, the network
 /// failed, or the download broke a limit.
@@ -50,62 +51,6 @@ final class FetchResponse {
   final ({int start, int end, int total})? range;
 }
 
-/// A part of a file to fetch: an HTTP `Range` of bytes, so a tool can read
-/// a zip's directory, or one file in it, without downloading all of it.
-final class ByteRange {
-  /// Bytes [start] to [end], both included.
-  ByteRange(int start, int end) : _start = start, _end = end, _suffix = null {
-    if (start < 0 || end < start) {
-      throw ArgumentError('Not a byte range: $start-$end.');
-    }
-  }
-
-  /// The last [length] bytes of the file (all of it, when it is shorter).
-  ByteRange.suffix(int length) : _start = null, _end = null, _suffix = length {
-    if (length < 1) throw ArgumentError('Not a byte range: the last $length.');
-  }
-
-  final int? _start;
-  final int? _end;
-  final int? _suffix;
-
-  /// How many bytes it asks for, at most.
-  int get length => _suffix ?? _end! - _start! + 1;
-
-  /// The `Range` header asking for it.
-  String get header =>
-      _suffix != null ? 'bytes=-$_suffix' : 'bytes=$_start-$_end';
-
-  /// What a `Content-Range` header ([contentRange]) says was sent, when it
-  /// is exactly this part of the file — clipped to the file's end, as a
-  /// server does; null when it is anything else.
-  ({int start, int end, int total})? answeredBy(String? contentRange) {
-    final m = RegExp(
-      r'^bytes (\d{1,18})-(\d{1,18})/(\d{1,18})$',
-    ).firstMatch(contentRange?.trim() ?? '');
-    if (m == null) return null;
-    final first = int.parse(m[1]!);
-    final last = int.parse(m[2]!);
-    final total = int.parse(m[3]!);
-    if (last < first || last >= total) return null;
-    final suffix = _suffix;
-    final int wantFirst;
-    final int wantLast;
-    if (suffix != null) {
-      wantFirst = total > suffix ? total - suffix : 0;
-      wantLast = total - 1;
-    } else {
-      wantFirst = _start!;
-      wantLast = _end! < total ? _end : total - 1;
-    }
-    if (first != wantFirst || last != wantLast) return null;
-    return (start: first, end: last, total: total);
-  }
-
-  @override
-  String toString() => header;
-}
-
 /// Text fetched through an on-disk copy: fresh when the server answered,
 /// the cached copy when it said "unchanged" — or, [offline], when it could
 /// not be reached at all or sent something unreadable.
@@ -123,6 +68,11 @@ final class CachedText {
   /// Why fetching failed, when [offline].
   final Object? error;
 }
+
+/// Whether a fetch may follow a redirect to [target]: a caller's own rule
+/// ([HttpFetcher.get]'s `allowRedirect`), asked after the https rule and
+/// before anything is sent to [target].
+typedef RedirectCheck = bool Function(Uri target);
 
 /// Whether [uri] may be fetched: `https:`, or plain `http:` to this machine
 /// only.
@@ -143,7 +93,10 @@ bool isFetchAllowed(Uri uri) {
 ///   and a deadline for the whole fetch ([deadlineFor]): a server that
 ///   sends a byte now and then can't keep it going for ever.
 ///   Credentials and cookies in the headers only go to the address's own
-///   origin.
+///   origin. A caller with rules of its own for where a fetch may go (no
+///   address on the user's network, say) passes [RedirectCheck] to [get]
+///   and [getCached]: it is asked about every redirect before anything is
+///   sent there.
 /// - Waits and retries, up to 3 times, when a server says to slow down
 ///   (429 or 503, honouring `Retry-After`).
 /// - Stops on [CancelToken], and refuses a download larger than allowed
@@ -202,6 +155,11 @@ final class HttpFetcher {
   ///
   /// The whole fetch fails once [deadline] passes ([deadlineFor] the
   /// limit, when null).
+  ///
+  /// [allowRedirect] is asked about every address a server redirects to,
+  /// after the https rule and before anything is sent there; one it says
+  /// no to fails the fetch with a [FetchException]. [uri] itself is the
+  /// caller's to check.
   Future<FetchResponse> get(
     Uri uri, {
     Map<String, String> headers = const {},
@@ -210,6 +168,7 @@ final class HttpFetcher {
     int? maxBytes,
     ByteRange? range,
     Duration? deadline,
+    RedirectCheck? allowRedirect,
   }) async {
     if (!isFetchAllowed(uri)) {
       throw FetchException('Downloads must use https.', uri: uri);
@@ -229,6 +188,7 @@ final class HttpFetcher {
         cancel: cancel,
         maxBytes: limit,
         range: range,
+        allowRedirect: allowRedirect,
         attempt: attempt,
         left: left,
         late: () => _late(uri, allowed),
@@ -257,6 +217,7 @@ final class HttpFetcher {
     required CancelToken? cancel,
     required int? maxBytes,
     required ByteRange? range,
+    required RedirectCheck? allowRedirect,
     required int attempt,
     required Duration left,
     required FetchException Function() late,
@@ -276,7 +237,13 @@ final class HttpFetcher {
       client.close(force: true);
     });
     try {
-      final response = await _open(client, uri, headers, (r) => current = r);
+      final response = await _open(
+        client,
+        uri,
+        headers,
+        allowRedirect,
+        (r) => current = r,
+      );
       // Bodies that are refused or retried are never read: closing the
       // client below drops the connection, however much was announced.
       final status = response.statusCode;
@@ -379,11 +346,13 @@ final class HttpFetcher {
   }
 
   /// Sends the request and follows redirects by hand, so each address is
-  /// checked by [isFetchAllowed] before anything is sent to it.
+  /// checked by [isFetchAllowed], and by [allowRedirect] when given, before
+  /// anything is sent to it.
   Future<HttpClientResponse> _open(
     HttpClient client,
     Uri uri,
     Map<String, String> headers,
+    RedirectCheck? allowRedirect,
     void Function(HttpClientRequest request) started,
   ) async {
     var url = uri;
@@ -423,6 +392,13 @@ final class HttpFetcher {
         throw FetchException(
           'The server redirected to a non-https address ($next), so the '
           'download was refused.',
+          uri: uri,
+        );
+      }
+      if (allowRedirect != null && !allowRedirect(next)) {
+        throw FetchException(
+          'The server redirected to $next, where this download may not go, '
+          'so it was refused.',
           uri: uri,
         );
       }
@@ -470,7 +446,9 @@ final class HttpFetcher {
   ///
   /// The text may be [maxBytes] long ([defaultMaxTextBytes] when null);
   /// [cancel] stops the request (a cancelled one never falls back on the
-  /// cached copy).
+  /// cached copy). [allowRedirect] is asked about every redirect, as for
+  /// [get]; a refused one is a failure like any other, so the cached copy
+  /// is read instead when there is one.
   ///
   /// Throws what [get] or [decode] throws when there is no cached copy to
   /// fall back on.
@@ -481,6 +459,7 @@ final class HttpFetcher {
     bool refresh = false,
     int? maxBytes,
     CancelToken? cancel,
+    RedirectCheck? allowRedirect,
   }) async {
     final cached = cache == null ? null : _readCache(cache);
     final etag = refresh ? null : cached?.etag;
@@ -491,6 +470,7 @@ final class HttpFetcher {
         headers: {'If-None-Match': ?etag},
         maxBytes: maxBytes ?? defaultMaxTextBytes,
         cancel: cancel,
+        allowRedirect: allowRedirect,
       );
     } on Object catch (e) {
       if (e is! FetchException && e is! IOException && e is! TimeoutException) {

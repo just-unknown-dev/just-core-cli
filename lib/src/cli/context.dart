@@ -4,9 +4,10 @@ library;
 
 import 'dart:io';
 
+import '../foundation/core_cli_version.dart';
+import '../foundation/paths.dart';
 import '../project/just_project.dart';
 import 'launcher.dart';
-import 'version.dart';
 
 /// The world one run of the tool sees. Commands read and print only through
 /// this, so tests run them against a temporary folder and captured output.
@@ -69,9 +70,7 @@ final class JustContext {
       if (named != null) {
         // A folder `--project` names is a project only with a pubspec in
         // it: a typo is no project, not a new one.
-        final p = JustProject(
-          File(named).isAbsolute ? named : '$workingDirectory/$named',
-        );
+        final p = JustProject(resolve(named));
         _project = p.exists ? p : null;
       } else {
         _project = JustProject.find(workingDirectory);
@@ -83,6 +82,13 @@ final class JustContext {
 
   JustProject? _project;
   bool _found = false;
+
+  /// [path], a folder or file the user named, as an absolute path: from
+  /// [workingDirectory] when it is relative, and on Windows as Windows
+  /// reads it — `\games` starts at the root of the working folder's drive,
+  /// `C:games` in that drive's folder ([resolvePath]).
+  String resolve(String path) =>
+      resolvePath(workingDirectory, path, windows: Platform.isWindows);
 
   /// The folder `--project` named (absolute, or relative to
   /// [workingDirectory]), when it did. Setting it changes [project] from

@@ -3,6 +3,8 @@ library;
 
 import 'dart:io';
 
+import '../foundation/paths.dart';
+
 /// Per-user folders shared by the `just` tool and what builds on it, outside any
 /// project: caches and settings.
 ///
@@ -26,7 +28,7 @@ abstract final class UserPaths {
           _absolute(env['XDG_CACHE_HOME']) ??
           (home == null ? null : '$home/.cache');
     }
-    return base == null ? null : '${_trimmed(base)}/$name';
+    return base == null ? null : '${normalPath(base)}/$name';
   }
 
   /// The `just` tool's settings folder: `%APPDATA%\just_core_cli` on Windows,
@@ -37,7 +39,7 @@ abstract final class UserPaths {
   static String? configDir({Map<String, String>? environment}) {
     final env = environment ?? Platform.environment;
     final override = _set(env['JUST_CORE_CLI_CONFIG_DIR']);
-    if (override != null) return _trimmed(override);
+    if (override != null) return normalPath(override);
     String? base;
     if (Platform.isWindows) {
       base = _set(env['APPDATA']) ?? _set(env['LOCALAPPDATA']);
@@ -50,7 +52,7 @@ abstract final class UserPaths {
           _absolute(env['XDG_CONFIG_HOME']) ??
           (home == null ? null : '$home/.config');
     }
-    return base == null ? null : '${_trimmed(base)}/just_core_cli';
+    return base == null ? null : '${normalPath(base)}/just_core_cli';
   }
 
   /// [value], or null when it is unset or blank.
@@ -61,14 +63,5 @@ abstract final class UserPaths {
   static String? _absolute(String? value) {
     final v = _set(value);
     return v != null && v.startsWith('/') ? v : null;
-  }
-
-  /// [path] with `/` between parts and no trailing `/`.
-  static String _trimmed(String path) {
-    var p = path.replaceAll(r'\', '/');
-    while (p.length > 1 && p.endsWith('/') && !p.endsWith(':/')) {
-      p = p.substring(0, p.length - 1);
-    }
-    return p;
   }
 }
