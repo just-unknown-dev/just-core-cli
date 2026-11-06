@@ -13,5 +13,6 @@ export 'plugins/plugin_command.dart';
 export 'plugins/plugin_finder.dart';
 export 'plugins/plugin_trust.dart';
 export 'plugins/trusted_plugin_runs.dart';
+export 'progress.dart';
 export 'project_pin.dart';
 export 'runner.dart';

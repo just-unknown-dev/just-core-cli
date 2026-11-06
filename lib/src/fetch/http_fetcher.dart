@@ -110,7 +110,12 @@ final class HttpFetcher {
     required this.userAgent,
     HttpClient Function()? client,
     this.timeout = const Duration(seconds: 60),
-  }) : _client = client ?? HttpClient.new;
+  }) : _client = client ?? _defaultClient;
+
+  /// A client that goes through the proxy the environment names
+  /// (`HTTPS_PROXY`, `NO_PROXY`), as other command-line tools do.
+  static HttpClient _defaultClient() =>
+      HttpClient()..findProxy = HttpClient.findProxyFromEnvironment;
 
   /// What it tells servers it is.
   final String userAgent;
@@ -199,6 +204,114 @@ final class HttpFetcher {
     }
   }
 
+  /// Downloads [uri] into [target] without holding it in memory: for a file
+  /// too large for [get] (a Flutter SDK, about 2 GB).
+  ///
+  /// The bytes go to `<target>.part` as they come, hashed on the way. A
+  /// `.part` left by a download cut short is resumed: only the rest is
+  /// asked for (a [ByteRange], when [size] is known), and a server that
+  /// sends the whole file instead starts it over. A connection that breaks
+  /// mid-way is resumed the same way, up to 3 times. Once all is there, it
+  /// must be [size] bytes with the SHA-256 [sha256] (each when given), or
+  /// the part is deleted and a [FetchException] says why; then it is
+  /// renamed to [target].
+  ///
+  /// [onProgress] counts the whole file, the resumed part included. The
+  /// whole download fails once [deadline] passes ([deadlineFor] [size], or
+  /// 4 GiB, when null).
+  Future<void> download(
+    Uri uri,
+    File target, {
+    int? size,
+    String? sha256,
+    Map<String, String> headers = const {},
+    ByteProgress? onProgress,
+    CancelToken? cancel,
+    Duration? deadline,
+  }) async {
+    if (!isFetchAllowed(uri)) {
+      throw FetchException('Downloads must use https.', uri: uri);
+    }
+    final part = File('${target.path}.part');
+    part.parent.createSync(recursive: true);
+    final allowed = deadline ?? deadlineFor(size ?? 4 << 30);
+    final clock = Stopwatch()..start();
+    var broken = 0;
+    for (var attempt = 1; ; attempt++) {
+      cancel?.check();
+      final left = allowed - clock.elapsed;
+      if (left <= Duration.zero) throw _late(uri, allowed);
+      var have = part.existsSync() ? part.lengthSync() : 0;
+      if (size != null && have > size || size == null && have > 0) {
+        // Not a part of this file, or one that can't be resumed blind.
+        part.deleteSync();
+        have = 0;
+      }
+      final body = _FileBody(part, offset: have);
+      if (have > 0) await body.hashExisting();
+      if (size != null && have == size) break;
+      final range = have > 0 ? ByteRange(have, size! - 1) : null;
+      try {
+        final (response, retryAfter) = await _attempt(
+          uri,
+          headers: range == null
+              ? headers
+              : {...headers, 'Range': range.header},
+          onProgress: onProgress,
+          cancel: cancel,
+          maxBytes: size == null ? null : size - have,
+          range: range,
+          allowRedirect: null,
+          attempt: attempt,
+          left: left,
+          late: () => _late(uri, allowed),
+          into: body,
+        );
+        if (response != null) break;
+        if (clock.elapsed + retryAfter! >= allowed) throw _late(uri, allowed);
+        await _pause(retryAfter, cancel);
+      } on FetchException catch (e) {
+        if (range != null && e.statusCode == HttpStatus.ok) {
+          // The server can't send a part: the whole file, from the start.
+          part.deleteSync();
+          continue;
+        }
+        if (range != null &&
+            e.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
+          part.deleteSync();
+          continue;
+        }
+        // A broken connection (no status): resume, a few times.
+        if (e.statusCode != null || ++broken > _retries) rethrow;
+      }
+    }
+    final got = part.lengthSync();
+    if (size != null && got != size) {
+      part.deleteSync();
+      throw FetchException(
+        'The download was $got bytes, not the $size expected.',
+        uri: uri,
+      );
+    }
+    if (sha256 != null) {
+      final hash = Sha256();
+      await for (final chunk in part.openRead()) {
+        hash.add(chunk);
+      }
+      final actual = Sha256.hex(hash.close());
+      if (actual != sha256.toLowerCase()) {
+        part.deleteSync();
+        throw FetchException(
+          "The download's SHA-256 is $actual, not $sha256: it was damaged "
+          'or changed on the way.',
+          uri: uri,
+        );
+      }
+    }
+    if (target.existsSync()) target.deleteSync();
+    retryOnLock(() => part.renameSync(target.path));
+  }
+
   static FetchException _late(Uri uri, Duration allowed) => FetchException(
     'The download took longer than ${_span(allowed)}, so it was stopped.',
     uri: uri,
@@ -221,6 +334,7 @@ final class HttpFetcher {
     required int attempt,
     required Duration left,
     required FetchException Function() late,
+    _FileBody? into,
   }) async {
     final client = _client()
       ..connectionTimeout = const Duration(seconds: 20)
@@ -301,21 +415,27 @@ final class HttpFetcher {
       if (maxBytes != null && total != null && total > maxBytes) {
         throw FetchException('The download is larger than expected.', uri: uri);
       }
-      final out = BytesBuilder(copy: false);
+      // In memory, or — a download too large for that — into a file.
+      final out = into == null ? BytesBuilder(copy: false) : null;
+      into?.open(append: part != null);
+      final before = into == null || part == null ? 0 : into.offset;
+      var count = 0;
       await for (final chunk in response.timeout(timeout)) {
         cancel?.check();
-        out.add(chunk);
-        if (maxBytes != null && out.length > maxBytes) {
+        out?.add(chunk);
+        await into?.add(chunk);
+        count += chunk.length;
+        if (maxBytes != null && count > maxBytes) {
           throw FetchException(
             'The download is larger than expected.',
             uri: uri,
           );
         }
-        onProgress?.call(out.length, total);
+        onProgress?.call(before + count, total == null ? null : before + total);
       }
-      if (part != null && out.length != part.end - part.start + 1) {
+      if (part != null && count != part.end - part.start + 1) {
         throw FetchException(
-          'The server sent ${out.length} bytes for a part of '
+          'The server sent $count bytes for a part of '
           '${part.end - part.start + 1}.',
           uri: uri,
           statusCode: status,
@@ -324,7 +444,7 @@ final class HttpFetcher {
       return (
         FetchResponse(
           status,
-          out.takeBytes(),
+          out?.takeBytes() ?? Uint8List(0),
           response.headers.value(HttpHeaders.etagHeader),
           range: part,
         ),
@@ -342,6 +462,7 @@ final class HttpFetcher {
       deadline.cancel();
       stopListening?.call();
       client.close(force: true);
+      await into?.close();
     }
   }
 
@@ -582,4 +703,62 @@ String _socketMessage(SocketException e) {
   }
   return 'Could not connect (${os?.message ?? e.message}). Check the '
       'internet connection.';
+}
+
+/// Where [HttpFetcher.download] writes a response's body: a `.part` file,
+/// hashed as it grows.
+final class _FileBody {
+  _FileBody(this.file, {required this.offset});
+
+  /// The `.part` file.
+  final File file;
+
+  /// How many bytes it held before this response: the resumed part.
+  int offset;
+
+  Sha256 _hash = Sha256();
+  IOSink? _out;
+  int _sinceFlush = 0;
+
+  /// Hashes what the file already holds, to go on from it.
+  Future<void> hashExisting() async {
+    _hash = Sha256();
+    await for (final chunk in file.openRead()) {
+      _hash.add(chunk);
+    }
+  }
+
+  /// Opens the file: after what it holds when [append] (a 206 for the
+  /// rest), else empty (the whole file is coming).
+  void open({required bool append}) {
+    if (!append) {
+      offset = 0;
+      _hash = Sha256();
+    }
+    _out = file.openWrite(mode: append ? FileMode.append : FileMode.write);
+  }
+
+  /// Writes [chunk], flushing now and then so a slow disk holds back the
+  /// download instead of filling memory.
+  Future<void> add(List<int> chunk) async {
+    _out!.add(chunk);
+    _hash.add(chunk);
+    _sinceFlush += chunk.length;
+    if (_sinceFlush >= 8 << 20) {
+      _sinceFlush = 0;
+      await _out!.flush();
+    }
+  }
+
+  /// Writes out what is buffered and closes the file.
+  Future<void> close() async {
+    final out = _out;
+    _out = null;
+    if (out == null) return;
+    try {
+      await out.flush();
+    } finally {
+      await out.close();
+    }
+  }
 }

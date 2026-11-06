@@ -5,8 +5,11 @@ library;
 import 'package:meta/meta.dart';
 
 import '../cli/command.dart';
+import '../cli/flutter_choice.dart';
 import '../cli/plugins/plugin.dart';
 import '../cli/project_pin.dart';
+import '../fetch/http_fetcher.dart';
+import '../fetch/plugin_flutter_pin.dart';
 import '../foundation/version.dart';
 import '../manifests/package_set.dart';
 import '../manifests/plugin_manifest.dart';
@@ -15,6 +18,7 @@ import '../project/changes/project_lock.dart';
 import '../project/changes/project_transaction.dart';
 import '../project/just_project.dart';
 import '../project/pub/flutter_sdk.dart';
+import '../project/pub/package_config.dart';
 import '../project/pub/resolution_files.dart';
 import '../reporting/command_failures.dart';
 import 'hook_run.dart';
@@ -113,6 +117,11 @@ final class UpgradeCommand extends JustCommand {
     for (final e in bumps.entries) {
       output.line('  ~ ${e.key}  ${e.value.$1} -> ${e.value.$2}');
     }
+    // The Flutter the kind's plugin pins, as it is after the move.
+    final pin = await _pinMove(project, set, bumps, file.flutter);
+    if (pin != null) {
+      output.line('  ~ Flutter  ${pin.from ?? '(none)'} -> ${pin.to}');
+    }
     final plugins = <String, Map<String, Object?>>{};
     void record(Plugin plugin, String hook, HookRun run) =>
         (plugins[plugin.package] ??= {})[hook] = run.toJson();
@@ -148,7 +157,8 @@ final class UpgradeCommand extends JustCommand {
       }
     }
 
-    final moves = bumps.isNotEmpty || file.set != set.id || pluginMoves;
+    final moves =
+        bumps.isNotEmpty || file.set != set.id || pluginMoves || pin != null;
     var migrateHooks = _hooks(project, 'migrate');
     if (moves) {
       // Each migration says first whether it could run after the move.
@@ -158,8 +168,27 @@ final class UpgradeCommand extends JustCommand {
           'Nothing was changed: the upgrade was declined.',
         );
       }
+      // The new Flutter first — installed when the user says so — so the
+      // move fetches with it.
+      if (pin != null) {
+        await pinnedFlutter(
+          context,
+          output,
+          yes: yes,
+          root: project.root,
+          version: pin.to,
+          pinnedBy: pin.plugin,
+        );
+      }
       migrateHooks =
-          await _move(project, pubspec, nextPubspec, set.id, record) ??
+          await _move(
+            project,
+            pubspec,
+            nextPubspec,
+            set.id,
+            record,
+            flutter: pin?.to,
+          ) ??
           migrateHooks;
     } else {
       output.line(
@@ -195,6 +224,7 @@ final class UpgradeCommand extends JustCommand {
     }
     output.result = {
       'set': set.id,
+      'flutter': pin == null ? file.flutter : pin.to,
       'changed': moves || migrated,
       'packages': {
         for (final e in bumps.entries)
@@ -204,6 +234,58 @@ final class UpgradeCommand extends JustCommand {
     };
     if (moves) output.line('The project is on the ${set.id} tool set.');
     return code;
+  }
+
+  /// The Flutter version the project moves to, when it moves: the pin of
+  /// the kind's plugin of [set] that the project has, as the move resolves
+  /// it — the package server's newest version [set] allows when the plugin
+  /// is in [bumps], else the one pub resolved (a linked checkout's, too).
+  /// Null when it stays at [from], or the plugin pins none. A server that
+  /// can't be reached leaves the pin as it is, with a warning.
+  Future<({String plugin, String? from, String to})?> _pinMove(
+    JustProject project,
+    ToolSet set,
+    Map<String, (String, String)> bumps,
+    String? from,
+  ) async {
+    final pubspec = project.readText(JustProject.pubspec) ?? '';
+    for (final plugin in set.kinds.values) {
+      final tool = set[plugin];
+      if (tool == null) continue;
+      final declared = const [
+        'dependencies',
+        'dev_dependencies',
+      ].any((s) => PubspecConstraints.of(pubspec, s, plugin) != null);
+      if (!declared) continue;
+      final resolved = PackageConfig.read(project.root)?.packages[plugin];
+      final linked =
+          resolved != null &&
+          !resolved.inPubCache(environment: context.environment);
+      String? to;
+      if (linked || !bumps.containsKey(plugin)) {
+        to = PluginFlutterPin.resolvedIn(project.root, plugin);
+      } else {
+        try {
+          to = (await PluginFlutterPin.onServer(
+            HttpFetcher(userAgent: 'just_core_cli/${context.version}'),
+            plugin,
+            tool.versions,
+            environment: context.environment,
+          )).flutter;
+        } on FetchException catch (e) {
+          output.warn(
+            'Could not read which Flutter $plugin ${tool.constraint} needs '
+            '(${e.message}): the project stays on Flutter '
+            '${from ?? '(none pinned)'}. Upgrade again online to move it.',
+          );
+          continue;
+        }
+      }
+      if (to == null || !SdkLocator.isExactVersion(to)) continue;
+      if (to.trim() == from) return null;
+      return (plugin: plugin, from: from, to: to.trim());
+    }
+    return null;
   }
 
   /// The plugins whose [hook] may run here ([trustedHooks]); one not
@@ -258,7 +340,8 @@ final class UpgradeCommand extends JustCommand {
   /// The transaction: [nextPubspec] (when it differs from [pubspec]) and
   /// `pub get`, the plugins' `upgrade` hooks and `pub get` again when they
   /// changed the pubspec, the migrations asked again with the new packages,
-  /// `just.json`'s set, [setId] — read again then, so what was allowed
+  /// `just.json`'s set, [setId], and its [flutter] pin when it moves (first,
+  /// so `pub get` runs with it) — read again then, so what was allowed
   /// during the upgrade stays allowed — all of it, or (a step fails) none
   /// of it. Each hook's run goes
   /// to [record]. Returns the `migrate` hooks of the packages now fetched;
@@ -268,8 +351,9 @@ final class UpgradeCommand extends JustCommand {
     String pubspec,
     String nextPubspec,
     String setId,
-    void Function(Plugin plugin, String hook, HookRun run) record,
-  ) async {
+    void Function(Plugin plugin, String hook, HookRun run) record, {
+    String? flutter,
+  }) async {
     final lock = ProjectLock.acquire(project);
     try {
       ProjectTransaction.recover(project);
@@ -284,9 +368,20 @@ final class UpgradeCommand extends JustCommand {
         ]);
       var ranPub = false;
       try {
+        // The new Flutter pin first: every pub get below runs with it.
+        if (flutter != null) {
+          txn.write(
+            JustProject.projectFile,
+            project.readProjectFile().copyWith(flutter: flutter).toText(),
+          );
+        }
         var fetched = false;
-        if (nextPubspec != pubspec) {
-          txn.write(JustProject.pubspec, nextPubspec);
+        // A new Flutter fetches again too: its own packages (flutter,
+        // sky_engine) come with the SDK.
+        if (nextPubspec != pubspec || flutter != null) {
+          if (nextPubspec != pubspec) {
+            txn.write(JustProject.pubspec, nextPubspec);
+          }
           ranPub = true;
           await _pubGet(project);
           fetched = true;

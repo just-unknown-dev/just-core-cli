@@ -10,6 +10,7 @@ import '../../manifests/plugin_manifest.dart';
 import '../../project/just_project.dart';
 import '../../project/pub/flutter_sdk.dart';
 import '../context.dart';
+import '../flutter_choice.dart';
 import '../project_pin.dart';
 import 'plugin.dart';
 
@@ -64,6 +65,14 @@ Future<int> launchPlugin(
       // A `just` the plugin starts is a run of its own, not this one handed
       // over: it may hand over again.
       ProjectPin.delegatedVariable: '',
+      // `--no-color` holds for the plugin too; inside a step of this run
+      // (`Output.group`), its lines sit indented under the step's title.
+      JustContext.colorVariable: ?(context.color ? null : 'never'),
+      // Asked about the project's Flutter already: not again in there.
+      flutterCheckedVariable: ?(flutterChecked(context) ? '1' : null),
+      JustContext.indentVariable: ?(context.indent > 0
+          ? '${context.indent}'
+          : null),
     },
     toStderr: toStderr,
     stdout: stdout,

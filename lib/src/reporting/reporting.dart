@@ -4,3 +4,4 @@ library;
 
 export 'command_failures.dart';
 export 'finding.dart';
+export 'style.dart';

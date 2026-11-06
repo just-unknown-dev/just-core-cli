@@ -18,8 +18,10 @@ final class _Run {
     this.workingDirectory,
     this.env,
     this.toStderr,
-    this.captured,
-  );
+    this.captured, {
+    this.executable = '',
+  });
+  final String executable;
   final List<String> arguments;
   final String? workingDirectory;
   final Map<String, String> env;
@@ -52,9 +54,17 @@ final class _Flutter implements Launcher {
     Map<String, String> environment = const {},
     bool toStderr = false,
     StringSink? stdout,
+    StringSink? collect,
   }) async {
     runs.add(
-      _Run(arguments, workingDirectory, environment, toStderr, stdout != null),
+      _Run(
+        arguments,
+        workingDirectory,
+        environment,
+        toStderr,
+        stdout != null,
+        executable: executable,
+      ),
     );
     if (runs.length - 1 == failOn) return failCode;
     // A plugin's document: what it ran.
@@ -122,7 +132,11 @@ void main() {
   late _Flutter flutter;
   late StringBuffer out, err;
 
-  JustContext context(String cwd, {bool interactive = false}) => JustContext(
+  JustContext context(
+    String cwd, {
+    bool interactive = false,
+    Map<String, String> env = const {},
+  }) => JustContext(
     workingDirectory: cwd,
     out: out,
     err: err,
@@ -131,6 +145,9 @@ void main() {
     environment: {
       'FLUTTER_ROOT': '${tmp.path}/flutter',
       'PUB_CACHE': '${tmp.path}/none',
+      // No package server: the plugin's Flutter pin is read after pub get.
+      'PUB_HOSTED_URL': 'http://127.0.0.1:9',
+      ...env,
     },
     launcher: flutter,
   );
@@ -224,6 +241,43 @@ void main() {
   tearDown(() => tmp.deleteSync(recursive: true));
 
   group('create', () {
+    test("the kind's plugin pins Flutter: the project is made with it, "
+        'and keeps the pin', () async {
+      final packages = checkouts();
+      File(
+        '${packages.path}/just_game_engine_cli/pubspec.yaml',
+      ).writeAsStringSync(
+        'name: just_game_engine_cli\nversion: 0.1.0\n'
+        'just:\n  flutter: 9.9.9\n',
+      );
+      // Flutter 9.9.9, where just keeps the SDKs it installs.
+      final pinned = FlutterSdk('${tmp.path}/sdks/9.9.9');
+      File(pinned.flutter).createSync(recursive: true);
+      File('${pinned.root}/bin/cache/flutter.version.json')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{"frameworkVersion": "9.9.9"}');
+      flutter = resolving(packages);
+      final code = await runJust(
+        ['create', 'space_game', '--local', packages.path],
+        context: context(
+          tmp.path,
+          env: {UserPaths.flutterDirVariable: '${tmp.path}/sdks'},
+        ),
+      );
+      expect(code, 0, reason: '$err');
+      expect(flutter.runs.first.executable, pinned.flutter);
+      expect(flutter.runs[1].executable, pinned.flutter);
+      final project = JustProject('${tmp.path}/space_game');
+      expect(project.readProjectFile().flutter, '9.9.9');
+      final settings = jsonDecode(
+        project.file('.vscode/settings.json').readAsStringSync(),
+      );
+      expect(settings['dart.getFlutterSdkCommand'], {
+        'executable': 'just',
+        'args': ['sdk', 'path'],
+      });
+    });
+
     test('--local makes a linked project and hands it to the kind\'s '
         'plugin', () async {
       final packages = checkouts();
@@ -856,6 +910,54 @@ void main() {
   });
 
   group('doctor', () {
+    test(
+      'says when the pinned Flutter is missing, and how to get it',
+      () async {
+        flutter = _Flutter();
+        final dir = Directory('${tmp.path}/game')..createSync();
+        File('${dir.path}/pubspec.yaml').writeAsStringSync('name: game\n');
+        File('${dir.path}/just.json').writeAsStringSync('{"flutter": "9.9.9"}');
+        File('${dir.path}/.dart_tool/package_config.json')
+          ..createSync(recursive: true)
+          ..writeAsStringSync(
+            jsonEncode({
+              'configVersion': 2,
+              'packages': <Object>[],
+              'flutterVersion': '3.48.0',
+            }),
+          );
+        final code = await runJust([
+          'doctor',
+          '--json',
+        ], context: context(dir.path));
+        expect(code, 1);
+        final findings =
+            ((jsonDecode('$out') as Map)['result'] as Map)['findings'] as List;
+        final flutterFindings = [
+          for (final f in findings)
+            if ((f as Map)['section'] == 'Flutter') f,
+        ];
+        expect(
+          flutterFindings.first,
+          allOf(
+            containsPair('severity', 'problem'),
+            containsPair('fix', 'Run `just sdk install 9.9.9`.'),
+          ),
+        );
+        expect(
+          '${flutterFindings.first['message']}',
+          contains('pins Flutter 9.9.9, which is not installed'),
+        );
+        expect(
+          flutterFindings.map((f) => f['message']),
+          contains(
+            'The packages were fetched with Flutter 3.48.0, not the pinned '
+            '9.9.9.',
+          ),
+        );
+      },
+    );
+
     test('finds what would break a clone', () async {
       flutter = _Flutter();
       final dir = Directory('${tmp.path}/game')..createSync();

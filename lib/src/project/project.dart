@@ -14,4 +14,5 @@ export 'pub/package_config.dart';
 export 'pub/package_graph.dart';
 export 'pub/pub_runner.dart';
 export 'pub/resolution_files.dart';
+export 'sdk_settings.dart';
 export 'user_paths.dart';

@@ -4,6 +4,7 @@ library;
 import 'dart:io';
 
 import '../cli/context.dart';
+import '../cli/flutter_choice.dart';
 import '../cli/global_options.dart';
 import '../cli/output.dart';
 import '../cli/plugins/plugin.dart';
@@ -42,9 +43,13 @@ Future<int> runJust(
   JustContext? context,
 }) async {
   final ctx = context ?? contextForRun(invokedAs);
-  final project = projectOptionIn(args);
+  // `just flutter …` and `just dart …` pass everything after their name on:
+  // only what comes before it is `just`'s.
+  final own = ownArguments(args, passThroughCommandNames);
+  final project = projectOptionIn(own);
   if (project != null) ctx.projectOverride = project;
-  final json = hasFlagIn(args, '--json');
+  final json = hasFlagIn(own, '--json');
+  if (hasFlagIn(own, '--no-color')) ctx.color = false;
   final lead = _lead(args);
 
   if (lead.version) {
@@ -90,13 +95,19 @@ Future<int> runJust(
       negatable: false,
       help: "Print the tool's version (before a command's name).",
     );
-  if (hasFlagIn(args, '--verbose') || hasFlagIn(args, '-v')) {
+  if (hasFlagIn(own, '--verbose') || hasFlagIn(own, '-v')) {
     for (final p in problems) {
       ctx.err.writeln('! $p');
     }
   }
   return runner.run(args);
 }
+
+/// The commands never handed to a project's own just_core_cli: `upgrade`
+/// moves the pin itself, and the Flutter SDK commands work on this
+/// machine's SDKs, whichever `just` the project pins — an older one
+/// doesn't have them.
+const _neverHandedOver = {'upgrade', 'sdk', ...passThroughCommandNames};
 
 /// The command [args] name — the first word that is neither an option nor
 /// `--project`'s value — and whether `--version` comes before it.
@@ -137,11 +148,9 @@ int _failBeforeRunner(
   int code, {
   required bool json,
 }) {
-  ctx.err.writeln(message);
-  Output(
-    ctx,
-    json: json,
-  ).finish(command: ctx.invokedAs, exitCode: code, error: message);
+  Output(ctx, json: json)
+    ..failure(message)
+    ..finish(command: ctx.invokedAs, exitCode: code, error: message);
   return code;
 }
 
@@ -163,11 +172,20 @@ Future<int?> _handOver(
   if (ctx.environment[ProjectPin.delegatedVariable] == '1') return null;
   if (!ProjectPin.declares(project)) return null;
   // `upgrade` moves the pin itself: it runs as this version, newer or not.
-  if (command == 'upgrade') return null;
-  final sdk = await SdkLocator.find(project.root, environment: ctx.environment);
+  if (_neverHandedOver.contains(command)) return null;
+  var sdk = await SdkLocator.find(project.root, environment: ctx.environment);
   if (!ProjectPin.resolved(project)) {
     // Help needs no packages: this just gives it.
     if (command == null || command == 'help') return null;
+    // Fetched with the Flutter the project pins — installed when the user
+    // says so — or pub writes another's into the project.
+    final own = ownArguments(args, passThroughCommandNames);
+    sdk = await pinnedFlutter(
+      ctx,
+      Output(ctx, json: json),
+      yes: hasFlagIn(own, '--yes') || hasFlagIn(own, '-y'),
+      root: project.root,
+    );
     // A fresh clone: get its packages, as `dart run` would, to learn which
     // just it pins.
     ctx.err.writeln(
@@ -190,7 +208,8 @@ Future<int?> _handOver(
   final pinned = ProjectPin.resolvedVersion(project);
   if (pinned == null || pinned == ctx.version) return null;
   if (!_mayHandOver(ctx, project, args, pinned)) return null;
-  if (hasFlagIn(args, '--verbose') || hasFlagIn(args, '-v')) {
+  final own = ownArguments(args, passThroughCommandNames);
+  if (hasFlagIn(own, '--verbose') || hasFlagIn(own, '-v')) {
     ctx.err.writeln(
       'Using the project\'s just_core_cli $pinned (this is ${ctx.version}).',
     );
@@ -204,6 +223,10 @@ Future<int?> _handOver(
       ProjectPin.cwdVariable: ctx.workingDirectory,
       'JUST_CORE_CLI_INVOKED_AS': ctx.invokedAs,
       'FLUTTER_ROOT': ?sdk?.root,
+      // `--no-color` holds for the version the run goes to, and so does
+      // the answer about the project's Flutter.
+      JustContext.colorVariable: ?(ctx.color ? null : 'never'),
+      flutterCheckedVariable: ?(flutterChecked(ctx) ? '1' : null),
     },
   );
 }
@@ -235,7 +258,8 @@ bool _mayHandOver(
     'github.com/${PluginTrust.ecosystemOwner} or a checkout of yours. Handing '
     'the run to it would run its code on this machine.',
   );
-  final yes = hasFlagIn(args, '--yes') || hasFlagIn(args, '-y');
+  final own = ownArguments(args, passThroughCommandNames);
+  final yes = hasFlagIn(own, '--yes') || hasFlagIn(own, '-y');
   if (ctx.interactive && !yes) {
     ctx.err.write('Allow it in this project? [y/N] ');
     final answer = ctx.readLine()?.trim().toLowerCase() ?? '';

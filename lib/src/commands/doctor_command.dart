@@ -9,6 +9,7 @@ import '../cli/command.dart';
 import '../cli/plugins/plugin_command.dart';
 import '../cli/plugins/plugin_discovery.dart';
 import '../cli/project_pin.dart';
+import '../fetch/plugin_flutter_pin.dart';
 import '../foundation/core_cli_version.dart';
 import '../foundation/json_fields.dart';
 import '../foundation/paths.dart';
@@ -42,9 +43,10 @@ final class DoctorCommand extends JustCommand {
   Future<int> run() async {
     final project = context.project;
     final findings = <Finding>[
-      ..._path(),
-      if (project != null) ...await _project(project),
-      ..._plugins(),
+      for (final f in _path()) f.inSection('Tools'),
+      if (project != null)
+        for (final f in await _project(project)) f.inSection('Project'),
+      for (final f in _plugins()) f.inSection('Plugins'),
     ];
     final named = context.projectOverride;
     if (project == null && named != null) {
@@ -84,20 +86,139 @@ final class DoctorCommand extends JustCommand {
         final run = await runHook(this, plugin, hook);
         if (!run.ok) code = 1;
         plugins[plugin.package] = run.toJson();
-        findings.add(
-          Finding(
-            run.ok ? Severity.ok : Severity.problem,
-            '${plugin.package}: `$hook` ${run.ok ? 'passed' : 'failed'}.',
-          ),
+        final result = Finding(
+          run.ok ? Severity.ok : Severity.problem,
+          '${plugin.package}: `$hook` ${run.ok ? 'passed' : 'failed'}.',
+          section: 'Plugins',
         );
+        findings.add(result);
+        output.findings([result]);
       }
     }
     output.result = {
       'findings': [for (final f in findings) f.toJson()],
       ...plugins,
     };
-    if (code == 0) output.line('\nNo problems found.');
+    final problems = findings.where((f) => f.severity == Severity.problem);
+    final warnings = findings.where((f) => f.severity == Severity.warning);
+    if (code == 0 && problems.isEmpty) {
+      output.line(
+        '\n${output.style.colors ? '${output.style.green('✓')} ' : ''}'
+        'No problems found'
+        '${warnings.isEmpty ? '' : ' (${_count(warnings.length, 'warning')})'}.',
+      );
+    } else {
+      final style = output.style;
+      output.line(
+        '\n${style.red(_count(problems.length, 'problem'))}'
+        '${warnings.isEmpty ? '' : ', ${style.yellow(_count(warnings.length, 'warning'))}'}.',
+      );
+    }
     return code;
+  }
+
+  static String _count(int n, String what) => '$n $what${n == 1 ? '' : 's'}';
+
+  /// What the project's Flutter pin (`flutter` in `just.json`) says about
+  /// [sdk], the Flutter `just` runs here.
+  List<Finding> _flutter(JustProject project, FlutterSdk? sdk) {
+    final out = <Finding>[];
+    final env = context.environment;
+    final pin = SdkLocator.pinOf(project.root);
+    String? declared;
+    try {
+      declared = project.readProjectFile().flutter;
+    } on JsonFormatException {
+      // Said with the tool set's finding.
+    }
+    final install =
+        '`${context.invokedAs} sdk install${pin == null ? '' : ' $pin'}`';
+    if (declared != null && pin == null) {
+      out.add(
+        Finding(
+          Severity.warning,
+          '"flutter" in ${JustProject.projectFile} is "$declared", not one '
+          'Flutter version: it is ignored.',
+          fix: 'Set it to an exact version, such as 3.47.9.',
+        ),
+      );
+    }
+    if (sdk == null) {
+      out.add(
+        Finding(
+          Severity.problem,
+          pin == null
+              ? 'Flutter was not found.'
+              : 'Flutter was not found (the project pins $pin).',
+          fix: pin == null
+              ? 'Install it, put it on the PATH, or set FLUTTER_ROOT.'
+              : 'Run $install.',
+        ),
+      );
+      return out;
+    }
+    final version = sdk.flutterVersion;
+    final dart = sdk.dartVersion;
+    final where = '${sdk.root}${dart == null ? '' : ', with Dart $dart'}';
+    if (pin == null) {
+      // The floors are the plugins' to check: they know what they need.
+      out.add(
+        Finding(
+          Severity.ok,
+          'Flutter ${version ?? '(version unknown)'} at $where.',
+        ),
+      );
+    } else if (sdk.isVersion(pin)) {
+      out.add(
+        Finding(Severity.ok, 'Flutter $pin, as the project pins, at $where.'),
+      );
+    } else {
+      out.add(
+        Finding(
+          Severity.problem,
+          'The project pins Flutter $pin, which is not installed: Flutter '
+          '${version ?? '(version unknown)'} at ${sdk.root} is used instead.',
+          fix: 'Run $install.',
+        ),
+      );
+    }
+    if (pin == null) return out;
+    final fetched = PackageConfig.read(project.root)?.flutterVersion;
+    if (fetched != null && fetched != pin) {
+      out.add(
+        Finding(
+          Severity.warning,
+          'The packages were fetched with Flutter $fetched, not the pinned '
+          '$pin.',
+          fix: 'Run `${context.invokedAs} flutter pub get`.',
+        ),
+      );
+    }
+    for (final o in SdkLocator.others(environment: env)) {
+      if (o.source != 'PATH') continue;
+      final onPath = o.sdk.flutterVersion;
+      if (onPath == null || onPath == pin) continue;
+      out.add(
+        Finding(
+          Severity.warning,
+          '`flutter` on the PATH is Flutter $onPath, not the pinned $pin: '
+          'plain `flutter` commands skip the pin.',
+          fix: 'Use `${context.invokedAs} flutter …` in this project.',
+        ),
+      );
+    }
+    for (final plugin in ToolSet.current.kinds.values) {
+      final theirs = PluginFlutterPin.resolvedIn(project.root, plugin);
+      if (theirs == null || theirs.trim() == pin) continue;
+      out.add(
+        Finding(
+          Severity.warning,
+          '$plugin now pins Flutter ${theirs.trim()}; the project pins $pin.',
+          fix: '`${context.invokedAs} upgrade` moves the project to it.',
+        ),
+      );
+    }
+    return out;
   }
 
   /// Which `just` the PATH finds.
@@ -200,27 +321,10 @@ final class DoctorCommand extends JustCommand {
       environment: context.environment,
     );
 
-    // The SDKs.
-    if (sdk == null) {
-      out.add(
-        const Finding(
-          Severity.problem,
-          'Flutter was not found.',
-          fix: 'Install it, put it on the PATH, or set FLUTTER_ROOT.',
-        ),
-      );
-    } else {
-      // The floors are the plugins' to check: they know what they need.
-      final flutter = sdk.flutterVersion;
-      final dart = sdk.dartVersion;
-      out.add(
-        Finding(
-          Severity.ok,
-          'Flutter ${flutter ?? '(version unknown)'} at ${sdk.root}'
-          '${dart == null ? '' : ', with Dart $dart'}.',
-        ),
-      );
-    }
+    // The SDKs, and the version the project pins.
+    out.addAll([
+      for (final f in _flutter(project, sdk)) f.inSection('Flutter'),
+    ]);
 
     // What pub resolved.
     final config = PackageConfig.read(project.root);
@@ -251,7 +355,13 @@ final class DoctorCommand extends JustCommand {
         ),
       );
     } else if (pinned != null) {
-      out.add(Finding(Severity.ok, 'The project pins just_core_cli $pinned.'));
+      out.add(
+        Finding(
+          Severity.ok,
+          'The project pins just_core_cli $pinned.',
+          section: 'Tools',
+        ),
+      );
     }
 
     // The tools, against the tool set.
@@ -264,6 +374,7 @@ final class DoctorCommand extends JustCommand {
             Severity.warning,
             '${p.name} is $v; the ${set.id} tool set has ${p.constraint}.',
             fix: '`${context.invokedAs} upgrade` moves the project to its set.',
+            section: 'Tools',
           ),
         );
       }

@@ -1,14 +1,18 @@
 /// `just create`: a new project of one of the ecosystem's kinds.
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:meta/meta.dart';
 
 import '../cli/command.dart';
+import '../cli/flutter_choice.dart';
 import '../cli/plugins/plugin.dart';
 import '../cli/plugins/plugin_finder.dart';
 import '../cli/plugins/trust_prompt.dart';
+import '../fetch/http_fetcher.dart';
+import '../fetch/plugin_flutter_pin.dart';
 import '../foundation/package_names.dart';
 import '../manifests/package_set.dart';
 import '../manifests/plugin_manifest.dart';
@@ -158,10 +162,24 @@ final class CreateCommand extends JustCommand {
     if (locals.isNotEmpty && checkouts.isEmpty) {
       throw CommandFailure('No just_* packages in ${locals.join(', ')}.');
     }
-    final sdk = await SdkLocator.find(
-      context.workingDirectory,
-      environment: context.environment,
-    );
+    // The Flutter the kind's plugin pins its projects to, read before the
+    // plugin is fetched: from its checkout, or the package server's copy of
+    // its pubspec. Then that SDK — installed when the user says so — makes
+    // the project from the start.
+    final pin = await _pinOf(pluginName, tools.last, checkouts);
+    // Found from the new folder's parent: a project the run is in mustn't
+    // lend its own Flutter.
+    final parent = Directory(dir).parent.path;
+    final sdk = pin == null
+        ? await SdkLocator.find(parent, environment: context.environment)
+        : await pinnedFlutter(
+            context,
+            output,
+            yes: yes,
+            root: parent,
+            version: pin,
+            pinnedBy: pluginName,
+          );
     if (sdk == null) {
       throw const CommandFailure(
         'Flutter was not found. Install it, put it on the PATH, or set '
@@ -180,32 +198,39 @@ final class CreateCommand extends JustCommand {
         tools,
         localDirs,
         checkouts,
+        pin,
       );
+      if (pin == null) _pinAfterPubGet(project, pluginName, sdk);
       final plugin = _kindPlugin(project, pluginName, kind);
-      output.info('Making the $kind with $pluginName…');
-      hook = await runHook(
-        this,
-        plugin,
-        plugin.manifest.hooks['create']!,
-        project: project,
-        // Each value joined to its option, so a value that looks like one
-        // (`--title --json`) stays a value.
-        extra: [
-          '--title=${names.title}',
-          '--org=${argResults!.option('org')!}',
-          '--platforms=${argResults!.option('platforms')!}',
-          if (template != null) '--template=$template',
-          for (final s in argResults!.multiOption('source')) '--source=$s',
-          for (final d in localDirs) '--local=$d',
-          // Only when given: without it the hook may still ask, in a
-          // terminal, whether to trust a plugin it calls.
-          if (yes) '--yes',
-        ],
-      );
-      if (!hook.ok) {
-        throw CommandFailure(
-          '$pluginName (`create` hook) failed (exit code ${hook.exitCode}).',
+      hook = await output.group('Making the $kind with $pluginName', () async {
+        final run = await runHook(
+          this,
+          plugin,
+          plugin.manifest.hooks['create']!,
+          project: project,
+          // Each value joined to its option, so a value that looks like one
+          // (`--title --json`) stays a value.
+          extra: [
+            '--title=${names.title}',
+            '--org=${argResults!.option('org')!}',
+            '--platforms=${argResults!.option('platforms')!}',
+            if (template != null) '--template=$template',
+            for (final s in argResults!.multiOption('source')) '--source=$s',
+            for (final d in localDirs) '--local=$d',
+            // Only when given: without it the hook may still ask, in a
+            // terminal, whether to trust a plugin it calls.
+            if (yes) '--yes',
+          ],
         );
+        if (!run.ok) {
+          throw CommandFailure(
+            '$pluginName (`create` hook) failed (exit code ${run.exitCode}).',
+          );
+        }
+        return run;
+      });
+      if (JustProject(dir).readProjectFile().flutter != null) {
+        _editorSettings(project);
       }
     } on Object {
       // Nothing half-made is left behind: the folder this run made goes,
@@ -232,6 +257,7 @@ final class CreateCommand extends JustCommand {
       }
       rethrow;
     }
+    final style = output.style;
     output
       ..result = {
         'path': dir,
@@ -240,14 +266,118 @@ final class CreateCommand extends JustCommand {
         'kind': kind,
         'template': template,
         'set': set.id,
+        'flutter': JustProject(dir).readProjectFile().flutter,
         'linked': [for (final c in checkouts) c.name],
         pluginName: hook.toJson(),
       }
       ..line()
-      ..line('Created ${names.title} in $dir.')
-      ..line('  cd ${names.name}');
+      ..line(
+        style.colors
+            ? '${style.green('✓')} Created ${style.bold(names.title)} in '
+                  '$dir.'
+            : 'Created ${names.title} in $dir.',
+      )
+      ..line('  ${style.cyan('cd ${names.name}')}');
     return 0;
   }
+
+  /// The Flutter version [plugin] — the kind's, at [tool]'s constraint —
+  /// pins its projects to (`just: flutter:` in its pubspec): from its
+  /// checkout among [checkouts], else the package server's copy of its
+  /// pubspec. Null when it pins none, or the server can't be reached —
+  /// said with a warning; it is read again once pub has fetched it
+  /// ([_pinAfterPubGet]).
+  Future<String?> _pinOf(
+    String plugin,
+    SetPackage tool,
+    List<Checkout> checkouts,
+  ) async {
+    for (final c in checkouts) {
+      if (c.name == plugin) {
+        return _exact(PluginFlutterPin.inFolder(c.path), plugin);
+      }
+    }
+    try {
+      final found = await PluginFlutterPin.onServer(
+        HttpFetcher(userAgent: 'just_core_cli/${context.version}'),
+        plugin,
+        tool.versions,
+        environment: context.environment,
+      );
+      return _exact(found.flutter, plugin);
+    } on FetchException catch (e) {
+      output.warn(
+        'Could not read which Flutter $plugin needs (${e.message}); it is '
+        'read again once the packages are fetched.',
+      );
+      return null;
+    }
+  }
+
+  /// [pin] when it names one Flutter version; else null, with a warning.
+  String? _exact(String? pin, String plugin) {
+    if (pin == null) return null;
+    if (SdkLocator.isExactVersion(pin)) return pin.trim();
+    output.warn(
+      '$plugin pins Flutter "$pin", which is not one version: left out.',
+    );
+    return null;
+  }
+
+  /// The pin of [plugin] as pub fetched it into [project], written into
+  /// its `just.json`, when it couldn't be read before — with a warning when
+  /// [sdk], which made the project, is another version.
+  void _pinAfterPubGet(JustProject project, String plugin, FlutterSdk sdk) {
+    final pin = _exact(
+      PluginFlutterPin.resolvedIn(project.root, plugin),
+      plugin,
+    );
+    if (pin == null) return;
+    project.writeProjectFile(project.readProjectFile().copyWith(flutter: pin));
+    if (!sdk.isVersion(pin)) {
+      output.warn(
+        'The project was made with Flutter '
+        '${sdk.flutterVersion ?? '(version unknown)'}, but $plugin pins $pin '
+        '(now in just.json). Run `${context.invokedAs} sdk install $pin`, '
+        'then `${context.invokedAs} flutter pub get` in the project.',
+      );
+    }
+  }
+
+  /// Points VS Code's Dart extension at the project's pinned Flutter, on
+  /// any machine: it asks `just sdk path` ([_sdkCommandKey] in
+  /// `.vscode/settings.json`). Settings already there are kept; a file
+  /// that isn't plain JSON is left alone, with a warning.
+  void _editorSettings(JustProject project) {
+    final file = project.file('.vscode/settings.json');
+    var settings = <String, Object?>{};
+    if (file.existsSync()) {
+      try {
+        final json = jsonDecode(file.readAsStringSync());
+        if (json is! Map<String, Object?>) throw const FormatException();
+        settings = json;
+      } on FormatException {
+        output.warn(
+          'Left .vscode/settings.json as it is (it is not plain JSON). Add '
+          '"$_sdkCommandKey": {"executable": "${context.invokedAs}", '
+          '"args": ["sdk", "path"]} for VS Code to use the pinned Flutter.',
+        );
+        return;
+      }
+    }
+    if (settings.containsKey(_sdkCommandKey)) return;
+    settings[_sdkCommandKey] = {
+      'executable': context.invokedAs,
+      'args': ['sdk', 'path'],
+    };
+    writeTextAtomic(
+      file,
+      '${const JsonEncoder.withIndent('  ').convert(settings)}\n',
+    );
+  }
+
+  /// The Dart extension's setting that finds Flutter by running a command.
+  static const _sdkCommandKey = 'dart.getFlutterSdkCommand';
 
   /// `flutter create`, then `just.json`, the [tools] as dev dependencies,
   /// the links to [checkouts] (in [localDirs]) and `pub get`: a project the
@@ -260,26 +390,36 @@ final class CreateCommand extends JustCommand {
     List<SetPackage> tools,
     List<String> localDirs,
     List<Checkout> checkouts,
+    String? pin,
   ) async {
     final quiet = output.json;
-    output.info('Creating the Flutter project…');
-    await _must(
-      'flutter create',
-      context.launcher.run(sdk.flutter, [
-        'create',
-        '--empty',
-        '--project-name',
-        names.name,
-        '--org',
-        argResults!.option('org')!,
-        '--platforms',
-        argResults!.option('platforms')!,
-        dir,
-      ], toStderr: quiet),
+    await output.step(
+      'Creating the Flutter project',
+      (collect) => _must(
+        'flutter create',
+        context.launcher.run(
+          sdk.flutter,
+          [
+            'create',
+            '--empty',
+            '--project-name',
+            names.name,
+            '--org',
+            argResults!.option('org')!,
+            '--platforms',
+            argResults!.option('platforms')!,
+            dir,
+          ],
+          toStderr: quiet,
+          collect: collect,
+        ),
+      ),
     );
 
     final project = JustProject(dir);
-    project.writeProjectFile(JustProjectFile(title: names.title, set: set.id));
+    project.writeProjectFile(
+      JustProjectFile(title: names.title, set: set.id, flutter: pin),
+    );
     // Plain entries, as a person writes them: the kind's plugin keeps them
     // in the pubspec it writes, and `just upgrade` moves them on.
     var pubspec =
@@ -316,14 +456,17 @@ final class CreateCommand extends JustCommand {
       );
     }
 
-    output.info('Getting packages…');
-    await _must(
-      'flutter pub get',
-      context.launcher.run(
-        sdk.flutter,
-        ['pub', 'get'],
-        workingDirectory: dir,
-        toStderr: quiet,
+    await output.step(
+      'Getting packages',
+      (collect) => _must(
+        'flutter pub get',
+        context.launcher.run(
+          sdk.flutter,
+          ['pub', 'get'],
+          workingDirectory: dir,
+          toStderr: quiet,
+          collect: collect,
+        ),
       ),
     );
     return project;

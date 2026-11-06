@@ -41,6 +41,7 @@ final class _Pub implements Launcher {
     Map<String, String> environment = const {},
     bool toStderr = false,
     StringSink? stdout,
+    StringSink? collect,
   }) async {
     runs.add(arguments);
     onRun?.call(arguments);
@@ -79,7 +80,11 @@ void main() {
   late _Pub pub;
   late StringBuffer out, err;
 
-  Future<int> just(List<String> args, {String? answer}) => runJust(
+  Future<int> just(
+    List<String> args, {
+    String? answer,
+    Map<String, String> env = const {},
+  }) => runJust(
     args,
     context: JustContext(
       workingDirectory: project.root,
@@ -90,6 +95,9 @@ void main() {
       environment: {
         'PUB_CACHE': '${tmp.path}/none',
         'JUST_CORE_CLI_CONFIG_DIR': '${tmp.path}/config',
+        // No package server: a plugin's Flutter pin stays as it is.
+        'PUB_HOSTED_URL': 'http://127.0.0.1:9',
+        ...env,
       },
       launcher: pub,
     ),
@@ -177,6 +185,39 @@ void main() {
   });
 
   tearDown(() => tmp.deleteSync(recursive: true));
+
+  test("moves the Flutter pin the kind's plugin sets, and fetches with "
+      'it', () async {
+    plugins({'just_game_engine_cli': 'path'});
+    File(
+      '${tmp.path}/pkgs/just_game_engine_cli/pubspec.yaml',
+    ).writeAsStringSync(
+      'name: just_game_engine_cli\njust:\n  flutter: 9.9.9\n',
+    );
+    project
+        .file('pubspec.yaml')
+        .writeAsStringSync(
+          'name: game\ndev_dependencies:\n  just_core_cli: ^0.2.0\n'
+          '  just_game_engine_cli: ^0.2.0\n',
+        );
+    project
+        .file('just.json')
+        .writeAsStringSync('{"set": "2026.11", "flutter": "9.9.8"}');
+    // Flutter 9.9.9 is installed already: nothing to ask.
+    final sdk = FlutterSdk('${tmp.path}/sdks/9.9.9');
+    File(sdk.flutter).createSync(recursive: true);
+    File('${sdk.root}/bin/cache/flutter.version.json')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('{"frameworkVersion": "9.9.9"}');
+    final code = await just(
+      ['upgrade', '--yes'],
+      env: {UserPaths.flutterDirVariable: '${tmp.path}/sdks'},
+    );
+    expect(code, 0, reason: '$err');
+    expect(project.readProjectFile().flutter, '9.9.9');
+    expect('$out', contains('~ Flutter  9.9.8 -> 9.9.9'));
+    expect(ran(), contains('pub get'));
+  });
 
   test('moves the tools — only the tools — and records the set', () async {
     project

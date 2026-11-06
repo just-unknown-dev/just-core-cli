@@ -55,6 +55,34 @@ abstract final class UserPaths {
     return base == null ? null : '${normalPath(base)}/just_core_cli';
   }
 
+  /// The user's home folder: `%USERPROFILE%` on Windows, `$HOME` elsewhere.
+  /// Null when it can't be found.
+  static String? home({Map<String, String>? environment}) {
+    final env = environment ?? Platform.environment;
+    final home = Platform.isWindows
+        ? _set(env['USERPROFILE']) ??
+              (_set(env['HOMEDRIVE']) != null && _set(env['HOMEPATH']) != null
+                  ? '${_set(env['HOMEDRIVE'])}${_set(env['HOMEPATH'])}'
+                  : null)
+        : _set(env['HOME']);
+    return home == null ? null : normalPath(home);
+  }
+
+  /// Where `just` keeps the Flutter SDKs it installs, one folder per
+  /// version: `~/.just/flutter` (`%USERPROFILE%\.just\flutter` on Windows),
+  /// unless `JUST_CORE_CLI_FLUTTER_DIR` names another folder. Null when the
+  /// home folder can't be found.
+  static String? flutterDir({Map<String, String>? environment}) {
+    final env = environment ?? Platform.environment;
+    final override = _set(env[flutterDirVariable]);
+    if (override != null) return normalPath(override);
+    final base = home(environment: env);
+    return base == null ? null : '$base/.just/flutter';
+  }
+
+  /// The variable naming another folder for [flutterDir].
+  static const flutterDirVariable = 'JUST_CORE_CLI_FLUTTER_DIR';
+
   /// [value], or null when it is unset or blank.
   static String? _set(String? value) =>
       value == null || value.trim().isEmpty ? null : value.trim();

@@ -5,7 +5,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../foundation/json_fields.dart';
+import '../../foundation/version.dart';
+import '../../manifests/project_file.dart';
 import '../path_entries.dart';
+import '../user_paths.dart';
 import '../windows/windows_batch.dart';
 import 'package_config.dart';
 import 'process_tree.dart';
@@ -27,6 +31,13 @@ final class FlutterSdk {
 
   /// Whether it looks like an SDK: its launcher exists.
   bool get exists => File(flutter).existsSync();
+
+  /// The file in an SDK `just` is still installing: there until its first
+  /// run passed. An SDK holding it isn't used.
+  static const installingMarker = '.just_installing';
+
+  /// Whether its install has finished: it holds no [installingMarker].
+  bool get isFinished => !File('$root/$installingMarker').existsSync();
 
   /// Its Flutter version: from `bin/cache/flutter.version.json` (newer
   /// SDKs), else the old `version` file; null when neither can be read.
@@ -50,6 +61,15 @@ final class FlutterSdk {
   /// null when it can't be read.
   String? get dartVersion => _firstWord('$root/bin/cache/dart-sdk/version');
 
+  /// Whether this is Flutter [version]: by [flutterVersion], or — for an
+  /// SDK that was never run, so has no version file yet — by its folder's
+  /// name, as just and fvm name the SDKs they keep (`…/3.47.9`).
+  bool isVersion(String version) {
+    final known = flutterVersion;
+    if (known != null) return known == version;
+    return root.split('/').where((p) => p.isNotEmpty).lastOrNull == version;
+  }
+
   static String? _firstWord(String path) {
     try {
       final f = File(path);
@@ -64,11 +84,13 @@ final class FlutterSdk {
 
 /// Finds the Flutter SDK a project uses.
 abstract final class SdkLocator {
-  /// The SDK for [projectRoot], trying in order: [configured] (a setting),
-  /// the `FLUTTER_ROOT` environment variable, the SDK that last ran pub
-  /// (`flutterRoot` in package_config.json), and `flutter` on the `PATH`
-  /// where it is a link into an SDK. Null when none is found. It never
-  /// starts a program; [find] also asks a launcher outside an SDK (a
+  /// The SDK for [projectRoot], trying in order: [configured] (a setting);
+  /// when the project pins a Flutter version ([pinOf]), an SDK of exactly
+  /// that version ([installed]); then the `FLUTTER_ROOT` environment
+  /// variable, the SDK that last ran pub (`flutterRoot` in
+  /// package_config.json), and `flutter` on the `PATH` where it is a link
+  /// into an SDK — whatever their version. Null when none is found. It
+  /// never starts a program; [find] also asks a launcher outside an SDK (a
   /// snap's, a version manager's shim), and [locate] then reuses its
   /// answer. Setting `FLUTTER_ROOT` to the SDK's folder always works.
   static FlutterSdk? locate(
@@ -77,8 +99,15 @@ abstract final class SdkLocator {
     Map<String, String>? environment,
   }) {
     final env = environment ?? Platform.environment;
+    if (configured != null && configured.isNotEmpty) {
+      final sdk = FlutterSdk(configured);
+      if (sdk.exists) return sdk;
+    }
+    if (pinOf(projectRoot) case final pin?) {
+      final exact = installed(pin, projectRoot: projectRoot, environment: env);
+      if (exact != null) return exact;
+    }
     final candidates = [
-      configured,
       env['FLUTTER_ROOT'],
       PackageConfig.read(projectRoot)?.flutterRoot,
       _fromPath(env),
@@ -90,6 +119,93 @@ abstract final class SdkLocator {
       if (sdk.exists) return sdk;
     }
     return null;
+  }
+
+  /// The Flutter version [projectRoot] pins — `flutter` in its `just.json`
+  /// — when it names one exactly (`3.47.9`); null when it pins none, or its
+  /// `just.json` can't be read (the command that reads it next says why).
+  static String? pinOf(String projectRoot) {
+    final file = File('$projectRoot/just.json');
+    try {
+      if (!file.existsSync()) return null;
+      final pin = JustProjectFile.parse(file.readAsStringSync()).flutter;
+      return pin != null && isExactVersion(pin) ? pin : null;
+    } on JsonFormatException {
+      return null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /// Whether [version] names one Flutter version (`3.47.9`,
+  /// `3.48.0-0.1.pre`), not a channel or a range.
+  static bool isExactVersion(String version) =>
+      Version.tryParse(version.trim()) != null;
+
+  /// An SDK of Flutter [version] on this machine, or null. Looks in the
+  /// folder `just` installs SDKs in ([UserPaths.flutterDir]), then
+  /// `FLUTTER_ROOT`, the SDK that last ran pub in [projectRoot], `flutter`
+  /// on the `PATH`, and the SDKs fvm keeps (`$FVM_CACHE_PATH/versions` or
+  /// `~/fvm/versions`; only read, never written).
+  static FlutterSdk? installed(
+    String version, {
+    String? projectRoot,
+    Map<String, String>? environment,
+  }) {
+    final env = environment ?? Platform.environment;
+    final own = UserPaths.flutterDir(environment: env);
+    final candidates = [
+      if (own != null) '$own/$version',
+      env['FLUTTER_ROOT'],
+      if (projectRoot != null) PackageConfig.read(projectRoot)?.flutterRoot,
+      _fromPath(env),
+      for (final fvm in _fvmFolders(env)) '$fvm/versions/$version',
+    ];
+    for (final c in candidates) {
+      if (c == null || c.isEmpty) continue;
+      final sdk = FlutterSdk(c);
+      if (sdk.exists && sdk.isFinished && sdk.isVersion(version)) return sdk;
+    }
+    return null;
+  }
+
+  /// The Flutter SDKs on this machine besides the ones `just` installed:
+  /// `FLUTTER_ROOT`'s, the one `flutter` on the `PATH` is, and fvm's —
+  /// each once, with where it was found.
+  static List<({FlutterSdk sdk, String source})> others({
+    Map<String, String>? environment,
+  }) {
+    final env = environment ?? Platform.environment;
+    final found = <String, ({FlutterSdk sdk, String source})>{};
+    void add(String? root, String source) {
+      if (root == null || root.isEmpty) return;
+      final sdk = FlutterSdk(root);
+      if (!sdk.exists || found.containsKey(sdk.root)) return;
+      found[sdk.root] = (sdk: sdk, source: source);
+    }
+
+    add(env['FLUTTER_ROOT'], 'FLUTTER_ROOT');
+    add(_fromPath(env), 'PATH');
+    for (final fvm in _fvmFolders(env)) {
+      final versions = Directory('$fvm/versions');
+      try {
+        if (!versions.existsSync()) continue;
+        for (final d in versions.listSync().whereType<Directory>()) {
+          add(d.path, 'fvm');
+        }
+      } on FileSystemException {
+        // An fvm folder that can't be read: nothing found there.
+      }
+    }
+    return found.values.toList();
+  }
+
+  /// Where fvm keeps its SDKs: `FVM_CACHE_PATH`, else `~/fvm`.
+  static List<String> _fvmFolders(Map<String, String> env) {
+    final set = env['FVM_CACHE_PATH']?.trim() ?? '';
+    if (set.isNotEmpty) return [set];
+    final home = UserPaths.home(environment: env);
+    return [if (home != null) '$home/fvm'];
   }
 
   /// [locate], and when that finds nothing, the SDK the first `flutter` on

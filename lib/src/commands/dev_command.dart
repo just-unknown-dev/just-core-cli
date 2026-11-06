@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 
 import '../cli/command.dart';
 import '../cli/context.dart';
+import '../cli/flutter_choice.dart';
 import '../foundation/paths.dart';
 import '../project/changes/project_lock.dart';
 import '../project/changes/project_transaction.dart';
@@ -79,6 +80,8 @@ final class DevLinkCommand extends JustCommand {
       final mark = before.containsKey(c.name) ? ' ' : '+';
       output.line('  $mark ${c.name}  ${DevLinks.pathFrom(project, c.path)}');
     }
+    // pub get runs with the project's Flutter: asked for when it isn't here.
+    await pinnedFlutter(context, output, yes: yes, root: project.root);
     await writeAndGet(context, project, text, output.json);
     if (!await OverridesTarget.isGitIgnored(project, JustProject.overrides)) {
       output.warn(
@@ -165,6 +168,7 @@ final class DevUnlinkCommand extends JustCommand {
         '${run.exitCode}; it says why above).',
       );
     }
+    await pinnedFlutter(context, output, yes: yes, root: project.root);
     await writeAndGet(
       context,
       project,

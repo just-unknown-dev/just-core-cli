@@ -5,6 +5,7 @@ import 'package:args/args.dart';
 
 import '../../reporting/command_failures.dart';
 import '../command.dart';
+import '../flutter_choice.dart';
 import 'plugin.dart';
 import 'plugin_launch.dart';
 import 'plugin_trust.dart';
@@ -72,6 +73,11 @@ final class PluginCommand extends JustCommand {
         );
     }
     output.detail('Running ${plugin.package} (${plugin.scope.name} plugin).');
+    // The project's Flutter — the version it pins, installed when the user
+    // says so — before the plugin runs with it.
+    if (context.project case final project?) {
+      await pinnedFlutter(context, output, yes: yes, root: project.root);
+    }
     // The flags given before the name go to the plugin too — before any
     // `--`, after which arguments are the plugin's to pass on.
     final options = rest.takeWhile((a) => a != '--').toList();

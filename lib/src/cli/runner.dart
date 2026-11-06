@@ -12,6 +12,7 @@ import '../project/changes/project_lock.dart';
 import '../reporting/command_failures.dart';
 import 'command.dart';
 import 'context.dart';
+import 'global_options.dart';
 import 'output.dart';
 
 /// Runs `just` commands — the tool's own, or a plugin's.
@@ -22,8 +23,12 @@ import 'output.dart';
 ///   stdout.
 /// - `--yes` / `-y`: go ahead without asking.
 /// - `--verbose` / `-v`: more detail, and a stack trace for a crash.
+/// - `--no-color`: plain text, even at a terminal that shows colours.
 /// - `--project <folder>`: the project to work on, instead of the nearest
 ///   one above the current folder.
+///
+/// A command that passes its arguments on ([JustCommand.passesArgumentsOn])
+/// takes them all: the global options go before its name.
 ///
 /// [run] never throws: a failure is a message on stderr and an exit code
 /// ([ExitCodes]).
@@ -66,7 +71,8 @@ class JustRunner extends CommandRunner<int> {
     var command = executableName;
     // Known before parsing, so even a run that fails to parse answers in
     // JSON when asked to.
-    final options = _beforeDashDash(list);
+    final options = ownArguments(list, _passingOn());
+    if (options.contains('--no-color')) context.color = false;
     _output = Output(
       context,
       json: options.contains('--json'),
@@ -94,6 +100,7 @@ class JustRunner extends CommandRunner<int> {
       // `--yes` among them — before a `--` — still count here. Nothing
       // else does: an option's value (`--title --json`) is a value.
       final passed = _passedOn(parsed);
+      if (given('no-color')) context.color = false;
       _output = Output(
         context,
         json: given('json') || passed.contains('--json'),
@@ -172,11 +179,19 @@ class JustRunner extends CommandRunner<int> {
   static List<String> _beforeDashDash(List<String> args) =>
       args.takeWhile((a) => a != '--').toList();
 
+  /// The names of the commands that pass all their arguments on.
+  Set<String> _passingOn() => {
+    for (final MapEntry(:key, :value) in commands.entries)
+      if (value is JustCommand && value.passesArgumentsOn) key,
+  };
+
   /// What a command that takes anything (a plugin's) was given, up to a
-  /// `--`; empty for any other command.
+  /// `--`; empty for any other command, and for one whose arguments are all
+  /// the program's it runs ([JustCommand.passesArgumentsOn]).
   List<String> _passedOn(ArgResults parsed) {
     final command = _commandOf(parsed);
     if (command == null || !command.argParser.allowsAnything) return const [];
+    if (command is JustCommand && command.passesArgumentsOn) return const [];
     var r = parsed;
     while (r.command != null) {
       r = r.command!;
@@ -212,8 +227,7 @@ class JustRunner extends CommandRunner<int> {
   }
 
   int _fail(String command, int code, String message, {String? usage}) {
-    final out = output;
-    context.err.writeln(message);
+    final out = output..failure(message);
     if (usage != null && !out.json) {
       context.err
         ..writeln()

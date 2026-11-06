@@ -17,8 +17,10 @@ abstract interface class Launcher {
   /// goes to this process's stderr — so a `--json` run's stdout holds only
   /// its document. With [stdout], what it prints on stdout goes there
   /// instead (decoded as UTF-8), and its stderr to this process's stderr:
-  /// to read a plugin's `--json` document. Either way the program gets no
-  /// input.
+  /// to read a plugin's `--json` document. With [collect], all it prints —
+  /// stdout and stderr, as it comes — goes there instead (decoded as
+  /// UTF-8): out of sight, for a step to show only when it fails
+  /// (`Output.step`). Any of these, and the program gets no input.
   Future<int> run(
     String executable,
     List<String> arguments, {
@@ -26,6 +28,7 @@ abstract interface class Launcher {
     Map<String, String> environment = const {},
     bool toStderr = false,
     StringSink? stdout,
+    StringSink? collect,
   });
 }
 
@@ -49,8 +52,9 @@ final class ProcessLauncher implements Launcher {
     Map<String, String> environment = const {},
     bool toStderr = false,
     StringSink? stdout,
+    StringSink? collect,
   }) async {
-    final captured = toStderr || stdout != null;
+    final captured = toStderr || stdout != null || collect != null;
     final problem = batchArgumentProblem(executable, arguments);
     if (problem != null) throw CommandFailure(problem);
     final Process process;
@@ -81,13 +85,19 @@ final class ProcessLauncher implements Launcher {
       if (captured) {
         // Nothing to answer with: a program that asks gets end of input.
         await process.stdin.close();
+        Future<void> decodeInto(Stream<List<int>> from, StringSink to) => from
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .forEach(to.write);
         await Future.wait([
-          stdout == null
-              ? process.stdout.forEach(stderr.add)
-              : process.stdout
-                    .transform(const Utf8Decoder(allowMalformed: true))
-                    .forEach(stdout.write),
-          process.stderr.forEach(stderr.add),
+          if (collect != null) ...[
+            decodeInto(process.stdout, collect),
+            decodeInto(process.stderr, collect),
+          ] else ...[
+            stdout == null
+                ? process.stdout.forEach(stderr.add)
+                : decodeInto(process.stdout, stdout),
+            process.stderr.forEach(stderr.add),
+          ],
         ]);
       }
       return exitCodeOf(await process.exitCode);

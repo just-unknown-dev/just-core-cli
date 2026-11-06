@@ -59,6 +59,7 @@ final class _FakeLauncher implements Launcher {
     Map<String, String> environment = const {},
     bool toStderr = false,
     StringSink? stdout,
+    StringSink? collect,
   }) async {
     final run = _Run(
       executable,

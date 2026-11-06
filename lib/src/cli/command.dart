@@ -29,13 +29,19 @@ abstract class JustCommand extends Command<int> {
     if (!argParser.allowsAnything) addGlobalOptions(argParser);
   }
 
-  /// Adds `--json`, `--yes`, `--verbose` and `--project` to [parser].
+  /// Adds `--json`, `--yes`, `--verbose`, `--no-color` and `--project` to
+  /// [parser].
   static void addGlobalOptions(ArgParser parser) {
     parser
       ..addFlag(
         'json',
         negatable: false,
         help: 'Print one JSON document on stdout; messages go to stderr.',
+      )
+      ..addFlag(
+        'no-color',
+        negatable: false,
+        help: 'Print without colours, even at a terminal.',
       )
       ..addFlag(
         'yes',
@@ -76,6 +82,12 @@ abstract class JustCommand extends Command<int> {
   /// then prints none.
   /// Failures before the hand-over still get the runner's document.
   bool get printsOwnDocument => false;
+
+  /// Whether every argument after the command's name belongs to the
+  /// program it runs — `just flutter build web --json` — so `just` reads
+  /// none of them as its own options. Such a command parses nothing
+  /// (`ArgParser.allowAnything`); `just`'s options go before its name.
+  bool get passesArgumentsOn => false;
 
   @override
   void printUsage() {

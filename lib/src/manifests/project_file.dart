@@ -11,6 +11,7 @@ import 'package_set.dart';
 ///   "schema": 1,
 ///   "title": "Space Rocks",
 ///   "set": "2026.11",
+///   "flutter": "3.47.9",
 ///   "entry": {"app": "lib/main.dart", "tool": "bin/tool.dart"},
 ///   "plugins": {"allowed": ["my_studio_tools"]}
 /// }
@@ -24,6 +25,7 @@ final class JustProjectFile {
   const JustProjectFile({
     this.title,
     this.set,
+    this.flutter,
     this.entries = const {},
     this.allowedPlugins = const [],
     this.extra = const {},
@@ -34,6 +36,7 @@ final class JustProjectFile {
   const JustProjectFile._({
     required this.title,
     required this.set,
+    required this.flutter,
     required this.entries,
     required this.allowedPlugins,
     required this.extra,
@@ -52,6 +55,7 @@ final class JustProjectFile {
     'schema',
     'title',
     'set',
+    'flutter',
     'entry',
     'plugins',
   };
@@ -63,6 +67,13 @@ final class JustProjectFile {
   /// The tool set ([ToolSet]) the project's tools come from; each plugin
   /// keeps its own packages' versions.
   final String? set;
+
+  /// The Flutter version the project is built with, exactly: `3.47.9`.
+  /// Every `just` command that runs Flutter uses an SDK of this version
+  /// when there is one, and offers to install it when there isn't. Set
+  /// from the kind's plugin when the project is made, moved by
+  /// `just upgrade`. Null: whatever Flutter is found.
+  final String? flutter;
 
   /// The project's entry points by name (`entry` in the file): `app` →
   /// `lib/main.dart`. The products that read one know its default. Only
@@ -102,6 +113,7 @@ final class JustProjectFile {
     return JustProjectFile._(
       title: json.optString('title'),
       set: json.optString('set'),
+      flutter: json.optString('flutter'),
       entries: {
         if (entry is Map)
           for (final e in entry.entries)
@@ -130,12 +142,14 @@ final class JustProjectFile {
   JustProjectFile copyWith({
     String? title,
     String? set,
+    String? flutter,
     Map<String, String>? entries,
     List<String>? allowedPlugins,
     Map<String, Object?>? extra,
   }) => JustProjectFile._(
     title: title ?? this.title,
     set: set ?? this.set,
+    flutter: flutter ?? this.flutter,
     entries: entries ?? this.entries,
     allowedPlugins: allowedPlugins ?? this.allowedPlugins,
     extra: extra ?? this.extra,
@@ -165,6 +179,7 @@ final class JustProjectFile {
         'schema': currentSchema,
         'title': title,
         'set': set,
+        'flutter': flutter,
         'entry': entry,
       }),
       if (plugins.isNotEmpty) 'plugins': plugins,
