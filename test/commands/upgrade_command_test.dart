@@ -219,6 +219,48 @@ void main() {
     expect(ran(), contains('pub get'));
   });
 
+  test("lets the new Flutter into the project's own Flutter range before "
+      'it fetches', () async {
+    plugins({'just_game_engine_cli': 'path'});
+    File(
+      '${tmp.path}/pkgs/just_game_engine_cli/pubspec.yaml',
+    ).writeAsStringSync(
+      'name: just_game_engine_cli\njust:\n  flutter: 9.10.1\n',
+    );
+    project
+        .file('pubspec.yaml')
+        .writeAsStringSync(
+          'name: game\nenvironment:\n  sdk: ^3.12.2\n'
+          '  flutter: ">=9.9.0 <9.10.0"\n'
+          'dev_dependencies:\n  just_core_cli: ^0.2.0\n'
+          '  just_game_engine_cli: ^0.2.0\n',
+        );
+    project
+        .file('just.json')
+        .writeAsStringSync('{"set": "2026.11", "flutter": "9.9.8"}');
+    final sdk = FlutterSdk('${tmp.path}/sdks/9.10.1');
+    File(sdk.flutter).createSync(recursive: true);
+    File('${sdk.root}/bin/cache/flutter.version.json')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('{"frameworkVersion": "9.10.1"}');
+    String? range;
+    pub.onRun = (arguments) {
+      if (arguments.contains('get')) {
+        range ??= PubspecConstraints.of(
+          read('pubspec.yaml')!,
+          'environment',
+          'flutter',
+        );
+      }
+    };
+    final code = await just(
+      ['upgrade', '--yes'],
+      env: {UserPaths.flutterDirVariable: '${tmp.path}/sdks'},
+    );
+    expect(code, 0, reason: '$err');
+    expect(range, '>=9.10.1 <9.11.0');
+  });
+
   test('moves the tools — only the tools — and records the set', () async {
     project
         .file('just.json')

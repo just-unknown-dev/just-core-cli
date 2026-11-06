@@ -121,6 +121,10 @@ final class UpgradeCommand extends JustCommand {
     final pin = await _pinMove(project, set, bumps, file.flutter);
     if (pin != null) {
       output.line('  ~ Flutter  ${pin.from ?? '(none)'} -> ${pin.to}');
+      // The project's own Flutter range — pub holds the project to it —
+      // must let the new Flutter in, or the move's pub get can't resolve.
+      // The kind's plugin sets a range of its own after (its upgrade hook).
+      nextPubspec = _allowingFlutter(nextPubspec, pin.to);
     }
     final plugins = <String, Map<String, Object?>>{};
     void record(Plugin plugin, String hook, HookRun run) =>
@@ -286,6 +290,22 @@ final class UpgradeCommand extends JustCommand {
       return (plugin: plugin, from: from, to: to.trim());
     }
     return null;
+  }
+
+  /// [pubspec] with its `environment: flutter:` range — when it has one,
+  /// and it leaves Flutter [version] out — moved to that version's minor
+  /// series (`>=3.48.2 <3.49.0`).
+  static String _allowingFlutter(String pubspec, String version) {
+    final range = PubspecConstraints.of(pubspec, 'environment', 'flutter');
+    final v = Version.tryParse(version);
+    if (range == null || v == null) return pubspec;
+    if (VersionConstraint.tryParse(range)?.allows(v) ?? false) return pubspec;
+    return PubspecConstraints.set(
+      pubspec,
+      'environment',
+      'flutter',
+      '>=$version <${v.major}.${v.minor + 1}.0',
+    );
   }
 
   /// The plugins whose [hook] may run here ([trustedHooks]); one not
