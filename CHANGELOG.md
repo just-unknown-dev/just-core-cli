@@ -2,6 +2,10 @@
 
 **The tool set is 2026.11.2**: just_core_cli ^0.3.0 and just_game_engine_cli ^0.3.0, whose game set is made for just_game_engine 2.1 and the Animator. `just create` makes projects on it, and `just upgrade` moves them to it. 2026.11 (0.2's tool set) stays known, as 2026.10 does.
 
+### Fixed
+
+- **VS Code uses the pinned Flutter.** `just create`'s `.vscode/settings.json` names `just.bat` on Windows: the Dart extension starts a batch file only by its full name, so `just` failed there and it fell back to another Flutter. It also sets `dart.flutterSdkPath` to `null`, because the extension tries that setting before `dart.getFlutterSdkCommand`, so a path in the user's own settings won over the pin. Settings the project already has are kept.
+
 ## 0.2.0
 
 The library is laid out by feature, and the trust rule reaches the two places it didn't: the `just` a project pins, and a folder that came with a project. Projects pin the Flutter they are built with, which `just` finds or installs, and `just` speaks in colour at a terminal.

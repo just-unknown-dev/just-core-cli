@@ -9,6 +9,8 @@ import 'dart:io';
 
 import 'package:just_core_cli/just_core_cli.dart';
 import 'package:just_core_cli/project.dart';
+import 'package:just_core_cli/src/commands/create_command.dart'
+    show CreateCommand;
 import 'package:test/test.dart';
 
 /// One program run, as the launcher saw it.
@@ -45,6 +47,10 @@ final class _Flutter implements Launcher {
   /// The run (counting from 0) that fails, if any, and its exit code.
   int failOn = -1;
   int failCode = 1;
+
+  /// Called with the new project's folder after `flutter create`, for what
+  /// a test wants it to leave there too.
+  void Function(String dir)? onCreate;
 
   @override
   Future<int> run(
@@ -84,6 +90,7 @@ final class _Flutter implements Launcher {
         'dev_dependencies:\n  flutter_test:\n    sdk: flutter\n',
       );
       File('${dir.path}/.gitignore').writeAsStringSync('build/\n');
+      onCreate?.call(dir.path);
     }
     if (arguments.length >= 2 &&
         arguments[0] == 'pub' &&
@@ -273,9 +280,63 @@ void main() {
         project.file('.vscode/settings.json').readAsStringSync(),
       );
       expect(settings['dart.getFlutterSdkCommand'], {
-        'executable': 'just',
+        'executable': Platform.isWindows ? 'just.bat' : 'just',
         'args': ['sdk', 'path'],
       });
+      expect(
+        settings,
+        containsPair('dart.flutterSdkPath', isNull),
+        reason: 'a user-level SDK path comes before the command',
+      );
+    });
+
+    test('the editor settings keep what the project has', () async {
+      final packages = checkouts();
+      File(
+        '${packages.path}/just_game_engine_cli/pubspec.yaml',
+      ).writeAsStringSync(
+        'name: just_game_engine_cli\nversion: 0.1.0\n'
+        'just:\n  flutter: 9.9.9\n',
+      );
+      final pinned = FlutterSdk('${tmp.path}/sdks/9.9.9');
+      File(pinned.flutter).createSync(recursive: true);
+      File('${pinned.root}/bin/cache/flutter.version.json')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{"frameworkVersion": "9.9.9"}');
+      // The project has settings of its own when the editor's are added.
+      flutter = resolving(packages)
+        ..onCreate = (dir) {
+          File('$dir/.vscode/settings.json')
+            ..createSync(recursive: true)
+            ..writeAsStringSync(
+              '{"dart.flutterSdkPath": "/opt/flutter", "editor.tabSize": 2}',
+            );
+        };
+      final code = await runJust(
+        ['create', 'space_game', '--local', packages.path],
+        context: context(
+          tmp.path,
+          env: {UserPaths.flutterDirVariable: '${tmp.path}/sdks'},
+        ),
+      );
+      expect(code, 0, reason: '$err');
+      final settings = jsonDecode(
+        JustProject(
+          '${tmp.path}/space_game',
+        ).file('.vscode/settings.json').readAsStringSync(),
+      );
+      expect(settings['dart.flutterSdkPath'], '/opt/flutter');
+      expect(settings['editor.tabSize'], 2);
+      expect(
+        settings['dart.getFlutterSdkCommand'],
+        isA<Map<String, Object?>>(),
+      );
+    });
+
+    test("VS Code's Dart extension starts `just` as a .bat on Windows", () {
+      expect(CreateCommand.editorExecutable('just', windows: true), 'just.bat');
+      expect(CreateCommand.editorExecutable('ju', windows: true), 'ju.bat');
+      expect(CreateCommand.editorExecutable('just', windows: false), 'just');
     });
 
     test('--local makes a linked project and hands it to the kind\'s '

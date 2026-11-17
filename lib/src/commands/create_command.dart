@@ -346,10 +346,15 @@ final class CreateCommand extends JustCommand {
 
   /// Points VS Code's Dart extension at the project's pinned Flutter, on
   /// any machine: it asks `just sdk path` ([_sdkCommandKey] in
-  /// `.vscode/settings.json`). Settings already there are kept; a file
-  /// that isn't plain JSON is left alone, with a warning.
+  /// `.vscode/settings.json`), and [_sdkPathKey] is cleared there, since
+  /// the extension tries that one first. Settings already there are kept; a
+  /// file that isn't plain JSON is left alone, with a warning.
   void _editorSettings(JustProject project) {
     final file = project.file('.vscode/settings.json');
+    final command = {
+      'executable': editorExecutable(context.invokedAs),
+      'args': ['sdk', 'path'],
+    };
     var settings = <String, Object?>{};
     if (file.existsSync()) {
       try {
@@ -359,25 +364,37 @@ final class CreateCommand extends JustCommand {
       } on FormatException {
         output.warn(
           'Left .vscode/settings.json as it is (it is not plain JSON). Add '
-          '"$_sdkCommandKey": {"executable": "${context.invokedAs}", '
-          '"args": ["sdk", "path"]} for VS Code to use the pinned Flutter.',
+          '"$_sdkCommandKey": ${jsonEncode(command)} and "$_sdkPathKey": '
+          'null for VS Code to use the pinned Flutter.',
         );
         return;
       }
     }
-    if (settings.containsKey(_sdkCommandKey)) return;
-    settings[_sdkCommandKey] = {
-      'executable': context.invokedAs,
-      'args': ['sdk', 'path'],
-    };
+    final before = settings.length;
+    settings.putIfAbsent(_sdkPathKey, () => null);
+    settings.putIfAbsent(_sdkCommandKey, () => command);
+    if (settings.length == before) return;
     writeTextAtomic(
       file,
       '${const JsonEncoder.withIndent('  ').convert(settings)}\n',
     );
   }
 
+  /// What VS Code's Dart extension starts to run [tool] (`just` or `ju`):
+  /// on Windows, the batch file `dart pub global activate` makes, by its
+  /// full name. The extension starts a `.bat` only when it is named so; a
+  /// bare `just` finds only an `.exe` (another program's, at best).
+  @visibleForTesting
+  static String editorExecutable(String tool, {bool? windows}) =>
+      (windows ?? Platform.isWindows) ? '$tool.bat' : tool;
+
   /// The Dart extension's setting that finds Flutter by running a command.
   static const _sdkCommandKey = 'dart.getFlutterSdkCommand';
+
+  /// The Dart extension's Flutter SDK folder. It is tried before
+  /// [_sdkCommandKey], so one in the user's settings would win over the
+  /// pinned Flutter: `null` in the project's settings clears it there.
+  static const _sdkPathKey = 'dart.flutterSdkPath';
 
   /// `flutter create`, then `just.json`, the [tools] as dev dependencies,
   /// the links to [checkouts] (in [localDirs]) and `pub get`: a project the
