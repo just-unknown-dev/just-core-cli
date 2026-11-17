@@ -105,23 +105,34 @@ final class ToolSet extends PackageSet {
   });
 
   /// The tool set this version of just_core_cli is made for.
+  ///
+  /// Its id names the month it was made, with a number after it for a later
+  /// set the same month: 2026.11.2 follows 2026.11, just_core_cli 0.2's.
   static const ToolSet current = ToolSet(
-    id: '2026.11',
+    id: '2026.11.2',
     packages: [
-      SetPackage('just_core_cli', '^0.2.0', dev: true),
-      SetPackage('just_game_engine_cli', '^0.2.0', dev: true),
+      SetPackage('just_core_cli', '^0.3.0', dev: true),
+      SetPackage('just_game_engine_cli', '^0.3.0', dev: true),
     ],
     kinds: {'game': 'just_game_engine_cli'},
   );
 
-  /// The tool sets this version knows, oldest first: just_core_cli 0.1's,
-  /// which `just upgrade` moves a project on, and [current].
+  /// The tool sets this version knows, oldest first: just_core_cli 0.1's and
+  /// 0.2's, which `just upgrade` moves a project on, and [current].
   static const List<ToolSet> known = [
     ToolSet(
       id: '2026.10',
       packages: [
         SetPackage('just_core_cli', '^0.1.0', dev: true),
         SetPackage('just_game_engine_cli', '^0.1.0', dev: true),
+      ],
+      kinds: {'game': 'just_game_engine_cli'},
+    ),
+    ToolSet(
+      id: '2026.11',
+      packages: [
+        SetPackage('just_core_cli', '^0.2.0', dev: true),
+        SetPackage('just_game_engine_cli', '^0.2.0', dev: true),
       ],
       kinds: {'game': 'just_game_engine_cli'},
     ),

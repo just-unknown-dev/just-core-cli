@@ -323,8 +323,9 @@ void main() {
         pubspec,
         endsWith(
           '  flutter_test:\n    sdk: flutter\n'
-          '  just_core_cli: ^0.2.0\n'
-          '  just_game_engine_cli: ^0.2.0\n',
+          '  just_core_cli: ${ToolSet.current['just_core_cli']!.constraint}\n'
+          '  just_game_engine_cli: '
+          '${ToolSet.current['just_game_engine_cli']!.constraint}\n',
         ),
         reason: 'plain entries, as a person writes them',
       );
@@ -477,9 +478,15 @@ void main() {
       );
       final project = JustProject('${tmp.path}/old_game');
       final pubspec = project.file('pubspec.yaml');
-      pubspec.writeAsStringSync(
-        pubspec.readAsStringSync().replaceAll('^0.2.0', '^0.0.1'),
-      );
+      // The tools as an old set had them.
+      var old = pubspec.readAsStringSync();
+      for (final tool in ['just_core_cli', 'just_game_engine_cli']) {
+        old = old.replaceAll(
+          '  $tool: ${ToolSet.current[tool]!.constraint}',
+          '  $tool: ^0.0.1',
+        );
+      }
+      pubspec.writeAsStringSync(old);
       expect(
         await runJust(['upgrade', '--yes'], context: context(project.root)),
         0,

@@ -267,7 +267,12 @@ void main() {
         .writeAsStringSync('{"title": "Game", "game": {"keep": true}}');
     expect(await just(['upgrade', '--yes']), 0, reason: '$err');
     final pubspec = read('pubspec.yaml')!;
-    expect(pubspec, contains('  just_core_cli: ^0.2.0\r\n'));
+    expect(
+      pubspec,
+      contains(
+        '  just_core_cli: ${ToolSet.current['just_core_cli']!.constraint}\r\n',
+      ),
+    );
     expect(
       pubspec,
       contains('  just_game_engine: ^1.6.0 # the engine\r\n'),
@@ -306,7 +311,12 @@ void main() {
       'migrate --yes --json',
     ]);
     final pubspec = read('pubspec.yaml')!;
-    expect(pubspec, contains('  just_core_cli: ^0.2.0\r\n'));
+    expect(
+      pubspec,
+      contains(
+        '  just_core_cli: ${ToolSet.current['just_core_cli']!.constraint}\r\n',
+      ),
+    );
     expect(pubspec, contains('  just_game_engine: ^2.0.0 # the engine\r\n'));
     final result = (jsonDecode('$out') as Map)['result'] as Map;
     expect(result['changed'], isTrue);

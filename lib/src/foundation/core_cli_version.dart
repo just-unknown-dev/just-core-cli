@@ -2,4 +2,4 @@
 library;
 
 /// The version of just_core_cli — kept equal to `pubspec.yaml`'s by a test.
-const String justCoreCliVersion = '0.2.0';
+const String justCoreCliVersion = '0.3.0';
